@@ -1,0 +1,672 @@
+{
+  "contract_version": 1,
+  "events": {
+    "billing.cap_or_failover_triggered": {
+      "description": "A reply cap or dead-man timeout failover requires attention.",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "inquiry_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "modes": [
+        "webhook",
+        "poll"
+      ],
+      "name": "billing.cap_or_failover_triggered",
+      "payloadSchema": {
+        "properties": {
+          "inquiry_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "received_at_utc": {
+            "type": "string"
+          },
+          "session_epoch": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "drop.product_detected": {
+      "description": "A synced active Shopify product awaits size-table review.",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "product_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "modes": [
+        "webhook",
+        "poll"
+      ],
+      "name": "drop.product_detected",
+      "payloadSchema": {
+        "properties": {
+          "handle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_approved_size_table": {
+            "type": "boolean"
+          },
+          "product_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "ig.sizing_inquiry_received": {
+      "description": "An Instagram sizing comment or coalesced DM awaits a reply.",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "ig_media_id": {
+            "type": "string"
+          },
+          "inquiry_id": {
+            "type": "string"
+          },
+          "product_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "modes": [
+        "webhook",
+        "poll"
+      ],
+      "name": "ig.sizing_inquiry_received",
+      "payloadSchema": {
+        "properties": {
+          "coalesced_text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ig_media_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inquiry_id": {
+            "type": "string"
+          },
+          "product_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "received_at_utc": {
+            "type": "string"
+          },
+          "sender_reply_target_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_epoch": {
+            "type": "integer"
+          },
+          "source_kind": {
+            "enum": [
+              "comment",
+              "dm"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "xray.alert_triggered": {
+      "description": "A deterministic margin X-Ray check found a material leak.",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "check_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "modes": [
+        "webhook",
+        "poll"
+      ],
+      "name": "xray.alert_triggered",
+      "payloadSchema": {
+        "properties": {
+          "check_id": {
+            "type": "string"
+          },
+          "confidence": {
+            "type": "string"
+          },
+          "estimated_leak_cents": {
+            "type": "integer"
+          },
+          "evidence": {
+            "type": "array"
+          },
+          "headline": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "extensions": {
+    "io.modelcontextprotocol/events": {
+      "methods": {
+        "events/list": {
+          "$defs": {
+            "RequestParamsMeta": {
+              "additionalProperties": true,
+              "description": "The `_meta` object on request params (schema name: `RequestMetaObject`).\n\nAn open map: arbitrary keys round-trip via `extra_items=Any`. Read or set\nthe reserved `io.modelcontextprotocol/*` keys via the `*_META_KEY` constants.",
+              "properties": {
+                "progressToken": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ],
+                  "title": "Progresstoken"
+                }
+              },
+              "title": "RequestParamsMeta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "description": "Params for ``events/list``.",
+          "properties": {
+            "_meta": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RequestParamsMeta"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cursor"
+            }
+          },
+          "title": "EventsListParams",
+          "type": "object"
+        },
+        "events/poll": {
+          "$defs": {
+            "RequestParamsMeta": {
+              "additionalProperties": true,
+              "description": "The `_meta` object on request params (schema name: `RequestMetaObject`).\n\nAn open map: arbitrary keys round-trip via `extra_items=Any`. Read or set\nthe reserved `io.modelcontextprotocol/*` keys via the `*_META_KEY` constants.",
+              "properties": {
+                "progressToken": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ],
+                  "title": "Progresstoken"
+                }
+              },
+              "title": "RequestParamsMeta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "description": "Params for stateless ``events/poll``.",
+          "properties": {
+            "_meta": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RequestParamsMeta"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "arguments": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Arguments"
+            },
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cursor"
+            },
+            "limit": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Limit"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "title": "EventsPollParams",
+          "type": "object"
+        },
+        "events/subscribe": {
+          "$defs": {
+            "DeliveryTarget": {
+              "description": "Webhook delivery target supplied by the subscriber.",
+              "properties": {
+                "secret": {
+                  "title": "Secret",
+                  "type": "string"
+                },
+                "url": {
+                  "title": "Url",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "url",
+                "secret"
+              ],
+              "title": "DeliveryTarget",
+              "type": "object"
+            },
+            "RequestParamsMeta": {
+              "additionalProperties": true,
+              "description": "The `_meta` object on request params (schema name: `RequestMetaObject`).\n\nAn open map: arbitrary keys round-trip via `extra_items=Any`. Read or set\nthe reserved `io.modelcontextprotocol/*` keys via the `*_META_KEY` constants.",
+              "properties": {
+                "progressToken": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ],
+                  "title": "Progresstoken"
+                }
+              },
+              "title": "RequestParamsMeta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "description": "Params for ``events/subscribe``.",
+          "properties": {
+            "_meta": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RequestParamsMeta"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "arguments": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Arguments"
+            },
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cursor"
+            },
+            "delivery": {
+              "$ref": "#/$defs/DeliveryTarget"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "ttlMs": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Ttlms"
+            }
+          },
+          "required": [
+            "name",
+            "delivery"
+          ],
+          "title": "EventsSubscribeParams",
+          "type": "object"
+        },
+        "events/unsubscribe": {
+          "$defs": {
+            "RequestParamsMeta": {
+              "additionalProperties": true,
+              "description": "The `_meta` object on request params (schema name: `RequestMetaObject`).\n\nAn open map: arbitrary keys round-trip via `extra_items=Any`. Read or set\nthe reserved `io.modelcontextprotocol/*` keys via the `*_META_KEY` constants.",
+              "properties": {
+                "progressToken": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ],
+                  "title": "Progresstoken"
+                }
+              },
+              "title": "RequestParamsMeta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "description": "Params for ``events/unsubscribe``.",
+          "properties": {
+            "_meta": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RequestParamsMeta"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "EventsUnsubscribeParams",
+          "type": "object"
+        }
+      }
+    }
+  },
+  "tools": {
+    "approve_drop_size_table": {
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm_arm_live_ig": {
+            "type": "boolean"
+          },
+          "fit_notes_override": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "ig_media_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "size_table_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "size_table_id",
+          "confirm_arm_live_ig"
+        ],
+        "type": "object"
+      }
+    },
+    "escalate_ig_inquiry": {
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "inquiry_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "inquiry_id",
+          "reason",
+          "summary"
+        ],
+        "type": "object"
+      }
+    },
+    "extract_product_size_table": {
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "ig_media_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "product_id": {
+            "type": "string"
+          },
+          "raw_techpack_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "product_id"
+        ],
+        "type": "object"
+      }
+    },
+    "run_margin_xray": {
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "emit_alert": {
+            "default": false,
+            "type": "boolean"
+          },
+          "refresh_sync": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "send_ig_sizing_reply": {
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "cited_measurements_cm": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "inquiry_id": {
+            "type": "string"
+          },
+          "recommended_size": {
+            "type": "string"
+          },
+          "reply_text": {
+            "type": "string"
+          },
+          "variant_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "inquiry_id",
+          "idempotency_key",
+          "recommended_size",
+          "variant_id",
+          "cited_measurements_cm",
+          "reply_text"
+        ],
+        "type": "object"
+      }
+    },
+    "set_outbound_pause": {
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "paused": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "paused",
+          "reason"
+        ],
+        "type": "object"
+      }
+    },
+    "sync_shopify_store": {
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "lookback_days": {
+            "default": 90,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    }
+  }
+}
