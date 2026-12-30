@@ -1,0 +1,49 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+.vscode/
+.codex/
+.aws/
+.agents/
+.uv-cache/
+.superpowers/
+
+# Documentation, specs & agent instructions
+docs/
+openspec/
+AGENTS.md
+**/AGENTS.md
+Agent.md
+**/Agent.md
+
+# Python / uv / tooling
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.pyright/
+*.egg-info/
+.coverage
+htmlcov/
+
+# SQLite local databases
+*.sqlite
+*.sqlite-*
+*.db
+
+# Node / Remotion
+node_modules/
+.next/
+*.tsbuildinfo
+out/
+dist/
+.cache/
+.remotion/
+playwright-report/
+test-results/
+
+# OS & editor
+.DS_Store
+*.log
