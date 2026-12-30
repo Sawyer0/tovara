@@ -112,7 +112,10 @@ async def test_request_builds_url_preserves_query_and_strips_auth_headers(
             "/admin/api/2026-10/graphql.json?foo=bar",
             headers={
                 "Authorization": "Bearer secret",
+                "Proxy-Authorization": "Basic secret",
                 "x-shopify-access-token": "shpss_secret",
+                "X-Api-Key": "key_secret",
+                "Cookie": "session=secret",
                 "X-Custom": "yes",
             },
         )
@@ -121,6 +124,9 @@ async def test_request_builds_url_preserves_query_and_strips_auth_headers(
         request = _route_requests(route)[0]
         assert str(request.url) == expected_url
         _assert_no_auth_headers(request)
+        lowered_headers = _header_names(request)
+        for forbidden_header in ("proxy-authorization", "x-api-key", "cookie"):
+            assert forbidden_header not in lowered_headers
         assert request.headers["x-custom"] == "yes"
     assert client.settings is settings
     assert client.clock.now_utc().tzinfo is not None
@@ -252,6 +258,52 @@ async def test_request_rate_limited_retries_and_honors_retry_after(
     await client.aclose()
 
 
+async def test_request_rate_limited_clamps_retry_after_and_rejects_non_finite(
+    tmp_path: Path,
+) -> None:
+    clamp_recorder = SleepRecorder()
+    clamped_client = SpritesGatewayClient(
+        _settings(tmp_path),
+        max_attempts=2,
+        base_backoff_seconds=0.25,
+        sleep=clamp_recorder,
+        random_value=lambda: 0.5,
+    )
+    url = f"{_BASE}/shopify/conn_shopify/graphql.json"
+    with respx.mock(assert_all_called=True) as router:
+        router.get(url).mock(
+            side_effect=[
+                httpx.Response(429, headers={"Retry-After": "86400"}),
+                httpx.Response(429, headers={"Retry-After": "86400"}),
+            ]
+        )
+        with pytest.raises(GatewayTransportError) as clamped_error:
+            await clamped_client.request_json("shopify", "graphql.json")
+    assert clamped_error.value.kind == "rate_limited"
+    _assert_delays(clamp_recorder.delays, [30.0])
+    await clamped_client.aclose()
+
+    non_finite_recorder = SleepRecorder()
+    non_finite_client = SpritesGatewayClient(
+        _settings(tmp_path),
+        max_attempts=2,
+        base_backoff_seconds=0.25,
+        sleep=non_finite_recorder,
+        random_value=lambda: 0.5,
+    )
+    with respx.mock(assert_all_called=True) as router:
+        router.get(url).mock(
+            side_effect=[
+                httpx.Response(429, headers={"Retry-After": "inf"}),
+                httpx.Response(429, headers={"Retry-After": "inf"}),
+            ]
+        )
+        with pytest.raises(GatewayTransportError):
+            await non_finite_client.request_json("shopify", "graphql.json")
+    _assert_delays(non_finite_recorder.delays, [0.25])
+    await non_finite_client.aclose()
+
+
 async def test_request_connect_errors_retry_then_raise_pre_connect(
     tmp_path: Path,
 ) -> None:
@@ -362,6 +414,38 @@ async def test_retry_post_connect_false_raises_timeout_without_retry(
             )
         assert route.call_count == 1
     assert error.value.kind == "timeout"
+    assert error.value.status_code is None
+    assert recorder.delays == []
+    await client.aclose()
+
+
+@pytest.mark.parametrize(
+    "transport_error",
+    [httpx.ReadError("reset"), httpx.RemoteProtocolError("bad protocol")],
+    ids=["read_error", "remote_protocol_error"],
+)
+async def test_retry_post_connect_false_classifies_other_transport_errors_as_post_connect(
+    tmp_path: Path, transport_error: httpx.HTTPError
+) -> None:
+    recorder = SleepRecorder()
+    client = SpritesGatewayClient(
+        _settings(tmp_path),
+        max_attempts=4,
+        sleep=recorder,
+    )
+    url = f"{_BASE}/meta/conn_meta/v22.0/ig_1/messages"
+    with respx.mock(assert_all_called=True) as router:
+        route = router.post(url).mock(side_effect=transport_error)
+        with pytest.raises(GatewayTransportError) as error:
+            await client.request_json(
+                "meta",
+                "v22.0/ig_1/messages",
+                method="POST",
+                json_body={},
+                retry_post_connect=False,
+            )
+        assert route.call_count == 1
+    assert error.value.kind == "post_connect_5xx"
     assert error.value.status_code is None
     assert recorder.delays == []
     await client.aclose()
@@ -729,6 +813,46 @@ async def test_meta_comment_pacer_sliding_window_math() -> None:
     _assert_delays(recorder.delays, [3600.0])
     clock.advance(3600.0)
     assert await pacer.wait_for_slot() == 0.0
+
+
+async def test_meta_read_pacer_serializes_concurrent_reads() -> None:
+    clock = ManualClock()
+    sleep_start_times: list[float] = []
+
+    async def yielding_sleep(seconds: float) -> None:
+        sleep_start_times.append(clock.now_utc().timestamp())
+        await asyncio.sleep(0)
+        clock.advance(seconds)
+
+    pacer = MetaReadPacer(2.0, clock=clock, sleep=yielding_sleep)
+    assert await pacer.wait_for_read() == 0.0
+
+    async def waiter() -> float:
+        return await pacer.wait_for_read()
+
+    results = await asyncio.gather(waiter(), waiter())
+
+    _assert_close(results[0], 0.5)
+    _assert_close(results[1], 0.5)
+    assert len(sleep_start_times) == 2
+    assert sleep_start_times[1] - sleep_start_times[0] >= 0.5
+    _assert_close(clock.now_utc().timestamp(), 1767225601.0)
+
+
+async def test_meta_comment_pacer_serializes_concurrent_waiters() -> None:
+    clock = ManualClock()
+    recorder = SleepRecorder(clock)
+    pacer = MetaCommentPacer(hourly_cap=1, clock=clock, sleep=recorder)
+    assert await pacer.wait_for_slot() == 0.0
+
+    async def waiter() -> float:
+        return await pacer.wait_for_slot()
+
+    results = await asyncio.gather(waiter(), waiter(), waiter())
+
+    assert results == [3600.0, 3600.0, 3600.0]
+    assert len(recorder.delays) == 3
+    assert clock.now_iso() == "2026-01-01T03:00:00.000Z"
 
 
 def test_pacers_reject_non_positive_limits() -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import random
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, cast
@@ -14,7 +15,15 @@ from tovara_core.gateway.errors import GatewayTransportError
 from tovara_core.gateway.pacers import SleepFn
 from tovara_core.settings import TovaraSettings
 
-_FORBIDDEN_AUTH_HEADERS = frozenset({"authorization", "x-shopify-access-token"})
+_FORBIDDEN_AUTH_HEADERS = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "x-shopify-access-token",
+        "x-api-key",
+        "cookie",
+    }
+)
 
 
 def _sanitize_headers(headers: dict[str, str] | None) -> dict[str, str]:
@@ -34,7 +43,7 @@ def _parse_retry_after(raw_header: str | None) -> float | None:
         seconds = float(raw_header.strip())
     except ValueError:
         return None
-    if seconds < 0:
+    if not math.isfinite(seconds) or seconds < 0:
         return None
     return seconds
 
@@ -57,17 +66,21 @@ class SpritesGatewayClient:
         max_attempts: int = 4,
         base_backoff_seconds: float = 0.25,
         max_backoff_seconds: float = 8.0,
+        max_retry_after_seconds: float = 30.0,
         sleep: Callable[[float], Awaitable[None]] | None = None,
         random_value: Callable[[], float] | None = None,
     ) -> None:
         if max_attempts < 1:
             raise ValueError("max_attempts must be at least 1")
+        if not math.isfinite(max_retry_after_seconds) or max_retry_after_seconds <= 0:
+            raise ValueError("max_retry_after_seconds must be a positive finite number")
         self._settings = settings
         self._clock: Clock = clock if clock is not None else UtcClock()
         self._connector_ids = dict(connector_ids) if connector_ids is not None else None
         self._max_attempts = max_attempts
         self._base_backoff_seconds = base_backoff_seconds
         self._max_backoff_seconds = max_backoff_seconds
+        self._max_retry_after_seconds = max_retry_after_seconds
         self._sleep: SleepFn = sleep if sleep is not None else asyncio.sleep
         self._random_value = random_value if random_value is not None else random.random
         self._owns_http_client = http_client is None
@@ -127,15 +140,15 @@ class SpritesGatewayClient:
                 headers=headers,
                 timeout=timeout_seconds,
             )
-        except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as error:
             message = f"Gateway connection failed: {error}"
             return None, GatewayTransportError("pre_connect", None, message), None
         except httpx.TimeoutException as error:
             message = f"Gateway request timed out: {error}"
             return None, GatewayTransportError("timeout", None, message), None
         except httpx.HTTPError as error:
-            message = f"Gateway transport error: {error}"
-            return None, GatewayTransportError("pre_connect", None, message), None
+            message = f"Gateway post-connect transport error: {error}"
+            return None, GatewayTransportError("post_connect_5xx", None, message), None
 
         status = response.status_code
         if status == 429:
@@ -197,7 +210,7 @@ class SpritesGatewayClient:
             )
             delay = backoff * (0.5 + self._random_value())
             if retry_after is not None:
-                delay = max(delay, retry_after)
+                delay = max(delay, min(retry_after, self._max_retry_after_seconds))
             await self._sleep(delay)
         assert last_error is not None
         raise last_error

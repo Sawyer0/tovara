@@ -33,8 +33,8 @@ class SpriteTaskHoldClient:
         *,
         clock: Clock | None = None,
     ) -> None:
+        # ``clock`` remains an optional compatibility argument; holds carry no timestamps.
         self._socket_path = _DEFAULT_SOCKET_PATH if socket_path is None else Path(socket_path)
-        self._clock = clock
 
     def _socket_available(self) -> bool:
         try:

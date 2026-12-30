@@ -76,18 +76,20 @@ class MetaReadPacer:
         self._clock: Clock = clock if clock is not None else UtcClock()
         self._sleep: SleepFn = sleep if sleep is not None else asyncio.sleep
         self._last_read_at: float | None = None
+        self._lock = asyncio.Lock()
 
     async def wait_for_read(self) -> float:
         """Sleep until the next read is permitted and return the awaited delay."""
-        now = self._clock.now_utc().timestamp()
-        delay = 0.0
-        if self._last_read_at is not None:
-            elapsed = now - self._last_read_at
-            if elapsed < self._min_interval:
-                delay = self._min_interval - elapsed
-                await self._sleep(delay)
-        self._last_read_at = self._clock.now_utc().timestamp()
-        return delay
+        async with self._lock:
+            now = self._clock.now_utc().timestamp()
+            delay = 0.0
+            if self._last_read_at is not None:
+                elapsed = now - self._last_read_at
+                if elapsed < self._min_interval:
+                    delay = self._min_interval - elapsed
+                    await self._sleep(delay)
+            self._last_read_at = self._clock.now_utc().timestamp()
+            return delay
 
 
 class MetaCommentPacer:
@@ -106,21 +108,23 @@ class MetaCommentPacer:
         self._clock: Clock = clock if clock is not None else UtcClock()
         self._sleep: SleepFn = sleep if sleep is not None else asyncio.sleep
         self._recorded: deque[float] = deque()
+        self._lock = asyncio.Lock()
 
     async def wait_for_slot(self) -> float:
         """Wait until a comment slot is free in the sliding window, then record it."""
-        total_slept = 0.0
-        while True:
-            now = self._clock.now_utc().timestamp()
-            cutoff = now - _WINDOW_SECONDS
-            while self._recorded and self._recorded[0] <= cutoff:
-                self._recorded.popleft()
-            if len(self._recorded) < self._hourly_cap:
-                self._recorded.append(now)
-                return total_slept
-            oldest = self._recorded[0]
-            wait_seconds = oldest + _WINDOW_SECONDS - now
-            if wait_seconds <= 0:
-                wait_seconds = 0.0
-            await self._sleep(wait_seconds)
-            total_slept += wait_seconds
+        async with self._lock:
+            total_slept = 0.0
+            while True:
+                now = self._clock.now_utc().timestamp()
+                cutoff = now - _WINDOW_SECONDS
+                while self._recorded and self._recorded[0] <= cutoff:
+                    self._recorded.popleft()
+                if len(self._recorded) < self._hourly_cap:
+                    self._recorded.append(now)
+                    return total_slept
+                oldest = self._recorded[0]
+                wait_seconds = oldest + _WINDOW_SECONDS - now
+                if wait_seconds <= 0:
+                    wait_seconds = 0.0
+                await self._sleep(wait_seconds)
+                total_slept += wait_seconds
