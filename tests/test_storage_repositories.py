@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from tests.clock import ManualClock
+from tovara_core.settings import TovaraSettings
 from tovara_core.storage import (
     TABLE_NAMES,
     AttributionRecord,
@@ -29,6 +30,7 @@ from tovara_core.storage import (
     SizingInquiryRepository,
     SkuSizeTableRecord,
     StoreConfigRepository,
+    immediate_transaction,
     initialize_schema,
     open_sqlite,
 )
@@ -315,13 +317,11 @@ def test_size_tables_inquiries_and_attribution(tmp_path: Path) -> None:
             repo.update_inquiry_status("missing", "replied", None, clock)
 
         clock.advance(1)
-        claimed = repo.compare_and_set_inquiry_status(
-            "inq_1", "replied", "dispatching", "cas", clock
-        )
+        claimed = repo.compare_and_set_inquiry_status("inq_1", "replied", "dispatching", "cas")
         assert claimed.status == "dispatching"
         assert claimed.status_reason == "cas"
         with pytest.raises(InquiryStateConflictError):
-            repo.compare_and_set_inquiry_status("inq_1", "replied", "dispatching", "stale", clock)
+            repo.compare_and_set_inquiry_status("inq_1", "replied", "dispatching", "stale")
 
         attribution = AttributionRecord(
             attribution_token="attr_1",
@@ -487,3 +487,327 @@ def test_claim_due_outbox_job_is_exclusive_across_connections(tmp_path: Path) ->
     finally:
         conn_a.close()
         conn_b.close()
+
+
+def test_initialize_schema_uses_settings_defaults(tmp_path: Path) -> None:
+    conn = open_sqlite(tmp_path / "tovara.sqlite")
+    clock = ManualClock()
+    settings = TovaraSettings(
+        monthly_reply_cap_default=42,
+        two_way_ship_cost_cents_default=1500,
+        promised_ship_days_default=7,
+        connector_ids={"shopify": "conn_shopify"},
+    )
+    try:
+        initialize_schema(conn, clock, settings=settings)
+        seeded = StoreConfigRepository(conn).get()
+        assert seeded.monthly_reply_cap == 42
+        assert seeded.two_way_ship_cost_cents == 1500
+        assert seeded.promised_ship_days == 7
+        assert seeded.connector_ids_json == '{"shopify": "conn_shopify"}'
+    finally:
+        conn.close()
+
+
+def test_nested_immediate_transaction_rolls_back_inner_savepoint(tmp_path: Path) -> None:
+    conn, _clock = _setup(tmp_path)
+    try:
+        repo = ShopifyRepository(conn)
+        with immediate_transaction(conn):
+            repo.upsert_product(_product("prod_outer"))
+            with pytest.raises(RuntimeError), immediate_transaction(conn):
+                repo.upsert_product(_product("prod_inner"))
+                raise RuntimeError("inner failure")
+            assert repo.get_product("prod_outer") is not None
+            assert repo.get_product("prod_inner") is None
+        assert repo.get_product("prod_outer") is not None
+        assert repo.get_product("prod_inner") is None
+    finally:
+        conn.close()
+
+
+def test_dedupe_key_reusable_after_job_completes_or_dead_letters(tmp_path: Path) -> None:
+    conn, clock = _setup(tmp_path)
+    try:
+        repo = EventsOutboxRepository(conn)
+        first = repo.enqueue_outbox_job("debounce_flush", {"v": 1}, clock, dedupe_key="entity_1")
+        duplicate = repo.enqueue_outbox_job(
+            "debounce_flush", {"v": 2}, clock, dedupe_key="entity_1"
+        )
+        assert duplicate.job_id == first.job_id
+        claimed = repo.claim_due_outbox_job(clock)
+        assert claimed is not None
+        repo.complete_outbox_job(first.job_id)
+        second = repo.enqueue_outbox_job(
+            "debounce_flush", {"v": 3}, clock, dedupe_key="entity_1", max_attempts=2
+        )
+        assert second.job_id != first.job_id
+        assert second.status == "pending"
+        assert second.payload_json == '{"v": 3}'
+
+        assert repo.claim_due_outbox_job(clock) is not None
+        failed_once = repo.fail_outbox_job(second.job_id, "boom", clock, retry_delay_seconds=0)
+        assert failed_once is not None
+        assert failed_once.status == "pending"
+        assert repo.claim_due_outbox_job(clock) is not None
+        dead_letter = repo.fail_outbox_job(second.job_id, "final", clock)
+        assert dead_letter is not None
+        assert dead_letter.status == "dead_letter"
+        third = repo.enqueue_outbox_job("debounce_flush", {"v": 4}, clock, dedupe_key="entity_1")
+        assert third.job_id not in {first.job_id, second.job_id}
+        assert third.status == "pending"
+    finally:
+        conn.close()
+
+
+def test_shopify_list_queries_support_optional_filters(tmp_path: Path) -> None:
+    conn, _clock = _setup(tmp_path)
+    try:
+        repo = ShopifyRepository(conn)
+        repo.upsert_product(_product("prod_1"))
+        repo.upsert_product(_product("prod_2", title="Second Shirt"))
+        assert [item.product_id for item in repo.list_products()] == ["prod_1", "prod_2"]
+
+        variant_one = ShopifyVariantRecord(
+            variant_id="var_1",
+            numeric_variant_id="101",
+            product_id="prod_1",
+            sku="SHIRT-M",
+            size_label="M",
+            price_cents=4500,
+            unit_cost_cents=None,
+            available_qty=4,
+            synced_at_utc="2026-01-01T00:00:00.000Z",
+        )
+        variant_two = variant_one.model_copy(
+            update={"variant_id": "var_2", "numeric_variant_id": "102", "product_id": "prod_2"}
+        )
+        repo.upsert_variant(variant_one)
+        repo.upsert_variant(variant_two)
+        assert len(repo.list_variants()) == 2
+        assert [item.variant_id for item in repo.list_variants("prod_1")] == ["var_1"]
+
+        repo.upsert_order(_order("ord_1"))
+        assert [item.order_id for item in repo.list_orders()] == ["ord_1"]
+        item_one = ShopifyOrderItemRecord(
+            line_item_id="li_1",
+            order_id="ord_1",
+            product_id="prod_1",
+            variant_id="var_1",
+            size_label="M",
+            quantity=1,
+            unit_price_cents=4500,
+        )
+        repo.upsert_order_item(item_one)
+        assert len(repo.list_order_items()) == 1
+        assert len(repo.list_order_items("ord_1")) == 1
+        assert repo.list_order_items("ord_missing") == []
+
+        fulfillment = ShopifyFulfillmentRecord(
+            fulfillment_id="ful_1",
+            order_id="ord_1",
+            carrier="USPS",
+            shipment_status="in_transit",
+            in_transit_at_utc=None,
+            last_scan_at_utc=None,
+            delivered_at_utc=None,
+            created_at_utc="2026-01-03T00:00:00.000Z",
+        )
+        repo.upsert_fulfillment(fulfillment)
+        assert len(repo.list_fulfillments()) == 1
+        assert len(repo.list_fulfillments("ord_1")) == 1
+        refund = ShopifyRefundRecord(
+            refund_id="ref_1",
+            order_id="ord_1",
+            line_item_id="li_1",
+            quantity=1,
+            refund_amount_cents=4500,
+            reason_code="size",
+            created_at_utc="2026-01-04T00:00:00.000Z",
+        )
+        repo.upsert_refund(refund)
+        assert len(repo.list_refunds()) == 1
+        assert len(repo.list_refunds("ord_1")) == 1
+    finally:
+        conn.close()
+
+
+def test_sizing_inquiry_debounce_dispatch_and_pacing_queries(tmp_path: Path) -> None:
+    conn, clock = _setup(tmp_path)
+    try:
+        ShopifyRepository(conn).upsert_product(_product("prod_1"))
+        repo = SizingInquiryRepository(conn)
+        repo.create_size_table(_size_table("st_1", 1))
+        repo.create_size_table(_size_table("st_2", 2))
+        repo.approve_size_table("st_1", "founder@example.com", clock)
+        repo.approve_size_table("st_2", "founder@example.com", clock)
+        approved = repo.list_approved_size_tables()
+        assert [table.size_table_id for table in approved] == ["st_2"]
+
+        dm = _inquiry("inq_dm", "evt_dm_1").model_copy(
+            update={
+                "source_kind": "dm",
+                "sender_igsid_hash": "igsid_hash",
+                "attribution_token": None,
+            }
+        )
+        repo.create_inquiry(dm)
+        active = repo.get_active_debouncing_dm("igsid_hash")
+        assert active is not None
+        assert active.inquiry_id == "inq_dm"
+        assert repo.get_active_debouncing_dm("other_hash") is None
+        updated = repo.update_debouncing_dm(
+            "inq_dm",
+            "coalesced text",
+            "2026-01-01T00:00:05.000Z",
+            "2026-01-01T00:00:08.000Z",
+            external_event_id="evt_dm_2",
+        )
+        assert updated is not None
+        assert updated.coalesced_text == "coalesced text"
+        assert updated.external_event_id == "evt_dm_2"
+        repo.update_inquiry_status("inq_dm", "awaiting_agent", None, clock)
+        assert repo.update_debouncing_dm("inq_dm", "ignored", "a", "b") is None
+
+        idem = _inquiry("inq_idem", "evt_idem_1").model_copy(
+            update={"idempotency_key": "idem_key_1", "attribution_token": None}
+        )
+        repo.create_inquiry(idem)
+        by_idem = repo.get_inquiry_by_idempotency_key("idem_key_1")
+        assert by_idem is not None
+        assert by_idem.inquiry_id == "inq_idem"
+        assert repo.get_inquiry_by_idempotency_key("missing") is None
+
+        claim_source = _inquiry("inq_claim", "evt_claim_1").model_copy(
+            update={"status": "awaiting_agent", "session_epoch": 2, "attribution_token": None}
+        )
+        repo.create_inquiry(claim_source)
+        assert (
+            repo.claim_inquiry_for_dispatch(
+                "inq_claim", 1, "idem_claim", "M", "var_1", "text", "url", "attr_claim"
+            )
+            is None
+        )
+        claimed = repo.claim_inquiry_for_dispatch(
+            "inq_claim", 2, "idem_claim", "M", "var_1", "reply text", "https://cart", "attr_claim"
+        )
+        assert claimed is not None
+        assert claimed.status == "dispatching"
+        assert claimed.idempotency_key == "idem_claim"
+        assert claimed.recommended_size == "M"
+        assert claimed.variant_id == "var_1"
+        assert claimed.reply_text == "reply text"
+        assert claimed.cart_permalink == "https://cart"
+        assert claimed.attribution_token == "attr_claim"
+        assert (
+            repo.claim_inquiry_for_dispatch(
+                "inq_claim", 2, "idem_other", "L", "var_2", "x", "y", "attr_other"
+            )
+            is None
+        )
+
+        comment_one = _inquiry("inq_c1", "evt_c1").model_copy(update={"attribution_token": None})
+        comment_two = _inquiry("inq_c2", "evt_c2").model_copy(update={"attribution_token": None})
+        repo.create_inquiry(comment_one)
+        repo.create_inquiry(comment_two)
+        repo.update_inquiry_status("inq_c1", "replied", "sent", clock, dispatched_at=True)
+        clock.advance(60)
+        repo.update_inquiry_status(
+            "inq_c2", "uncertain_escalated", "timeout", clock, dispatched_at=True
+        )
+        assert repo.count_dispatched_comments_since("2026-01-01T00:00:00.000Z") == 2
+        assert repo.count_dispatched_comments_since("2026-01-01T00:00:30.000Z") == 1
+        assert repo.count_dispatched_comments_since("2026-01-02T00:00:00.000Z") == 0
+    finally:
+        conn.close()
+
+
+def test_events_subscriptions_xray_and_audit_queries(tmp_path: Path) -> None:
+    conn, clock = _setup(tmp_path)
+    try:
+        repo = EventsOutboxRepository(conn)
+        first_event = repo.append_mcp_event(
+            "ig.sizing_inquiry_received", {"inquiry_id": "i1"}, clock
+        )
+        second_event = repo.append_mcp_event(
+            "ig.sizing_inquiry_received", {"inquiry_id": "i2"}, clock, event_id="evt_fixed"
+        )
+        assert first_event.event_id.startswith("evt_")
+        assert second_event.event_id == "evt_fixed"
+        assert second_event.seq > first_event.seq
+        assert repo.get_event_tail_seq() == second_event.seq
+        polled = repo.poll_mcp_events("ig.sizing_inquiry_received", 0, 10)
+        assert [event.seq for event in polled] == [first_event.seq, second_event.seq]
+        assert [
+            event.seq for event in repo.poll_mcp_events("ig.sizing_inquiry_received", 1, 10)
+        ] == [second_event.seq]
+        assert repo.poll_mcp_events("other.event", 0, 10) == []
+        with pytest.raises(ValueError):
+            repo.poll_mcp_events("ig.sizing_inquiry_received", 0, 0)
+
+        subscription = repo.create_event_subscription(
+            "ig.sizing_inquiry_received",
+            {"status": "awaiting_agent"},
+            "https://client.example/events",
+            "client_secret_value",
+            "2026-01-02T00:00:00.000Z",
+            clock,
+        )
+        assert subscription.subscription_id.startswith("sub_")
+        assert subscription.active == 1
+        assert subscription.filter_arguments_json == '{"status": "awaiting_agent"}'
+        fetched_sub = repo.get_event_subscription(subscription.subscription_id)
+        assert fetched_sub == subscription
+        assert repo.get_event_subscription("missing") is None
+        active_subs = repo.list_active_event_subscriptions(
+            "ig.sizing_inquiry_received", "2026-01-01T00:00:00.000Z"
+        )
+        assert [sub.subscription_id for sub in active_subs] == [subscription.subscription_id]
+        assert (
+            repo.list_active_event_subscriptions(
+                "ig.sizing_inquiry_received", "2026-01-03T00:00:00.000Z"
+            )
+            == []
+        )
+        repo.advance_subscription_cursor(subscription.subscription_id, second_event.seq)
+        advanced = repo.get_event_subscription(subscription.subscription_id)
+        assert advanced is not None
+        assert advanced.last_delivered_seq == second_event.seq
+        assert repo.deactivate_event_subscription(subscription.subscription_id) is True
+        assert repo.deactivate_event_subscription(subscription.subscription_id) is False
+        deactivated = repo.get_event_subscription(subscription.subscription_id)
+        assert deactivated is not None
+        assert deactivated.active == 0
+
+        run_one = repo.insert_xray_run("manual", 90, True, [{"check_id": "cash"}], clock)
+        assert run_one.run_id.startswith("xray_")
+        assert run_one.window_clamped_60d == 1
+        assert run_one.findings_json == '[{"check_id": "cash"}]'
+        clock.advance(10)
+        run_two = repo.insert_xray_run("scheduled_cron", 30, False, "[]", clock)
+        assert repo.get_latest_xray_run() == run_two
+        assert [run.run_id for run in repo.list_xray_runs()] == [run_two.run_id, run_one.run_id]
+        assert [run.run_id for run in repo.list_xray_runs(1)] == [run_two.run_id]
+        with pytest.raises(ValueError):
+            repo.insert_xray_run("manual", 0, False, "[]", clock)
+        with pytest.raises(ValueError):
+            repo.list_xray_runs(0)
+
+        audit_one = repo.append_audit_log(
+            "founder@example.com",
+            "approve_size_table",
+            "ok",
+            clock,
+            target_id="st_1",
+            metadata={"version": 1},
+        )
+        assert audit_one.audit_id.startswith("aud_")
+        assert audit_one.metadata_json == '{"version": 1}'
+        clock.advance(5)
+        audit_two = repo.append_audit_log("system", "sync_shopify_store", "ok", clock)
+        assert repo.list_audit_logs() == [audit_two, audit_one]
+        assert repo.list_audit_logs(1) == [audit_two]
+        with pytest.raises(ValueError):
+            repo.list_audit_logs(0)
+    finally:
+        conn.close()

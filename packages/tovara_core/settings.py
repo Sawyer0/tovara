@@ -6,10 +6,10 @@ import json
 import os
 import uuid
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal, Self, cast
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 _DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "defaults.yaml"
 
@@ -68,6 +68,12 @@ class TovaraSettings(BaseModel):
     shopify_cost_floor_ratio: float = Field(default=0.2, gt=0, le=1)
     bootstrap_token: str | None = None
     connector_ids: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_debounce_bounds(self) -> Self:
+        if self.max_debounce_ms < self.dm_debounce_ms:
+            raise ValueError("max_debounce_ms must be >= dm_debounce_ms")
+        return self
 
 
 def _read_yaml_config(config_path: Path) -> dict[str, Any]:

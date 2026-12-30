@@ -7,6 +7,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _FORBIDDEN_CORE_TOP_LEVEL = frozenset({"services", "apps"})
+_INVALID_RELATIVE = "__invalid_relative__"
 
 
 def _iter_python_files(root: Path) -> list[Path]:
@@ -58,17 +59,47 @@ def find_core_import_violations(core_root: Path) -> list[str]:
     return violations
 
 
-def _service_import_message(path: Path, lineno: int, target: str, service_name: str) -> str | None:
+def _service_import_targets(
+    node: ast.Import | ast.ImportFrom, relative_parts: tuple[str, ...]
+) -> list[tuple[str, int]]:
+    if isinstance(node, ast.Import):
+        return [(alias.name, node.lineno) for alias in node.names]
+    if node.level == 0:
+        if node.module is None:
+            return []
+        if node.module == "services":
+            return [(f"services.{alias.name}", node.lineno) for alias in node.names]
+        return [(node.module, node.lineno)]
+    package_parts = list(relative_parts[:-1])
+    levels_up = node.level - 1
+    if levels_up > len(package_parts):
+        return [(_INVALID_RELATIVE, node.lineno)]
+    base = package_parts[: len(package_parts) - levels_up] if levels_up else package_parts
+    if node.module is not None:
+        resolved = [*base, *node.module.split(".")]
+        return [(f"services.{'.'.join(resolved)}", node.lineno)]
+    targets: list[tuple[str, int]] = []
+    for alias in node.names:
+        resolved = [*base, alias.name] if base else [alias.name]
+        targets.append((f"services.{'.'.join(resolved)}", node.lineno))
+    return targets
+
+
+def _service_import_message(
+    path: Path, lineno: int, target: str, service_name: str | None
+) -> str | None:
+    if target == _INVALID_RELATIVE:
+        return f"{path}:{lineno}: invalid relative import escaping services/{service_name or ''}"
     parts = target.split(".")
     top_level = parts[0]
     if top_level == "apps":
-        return f"{path}:{lineno}: import of {target!r} forbidden in services/{service_name}"
+        return f"{path}:{lineno}: import of {target!r} forbidden in services"
     if top_level == "services":
         target_service = parts[1] if len(parts) > 1 else ""
-        if target_service != service_name:
+        if service_name is None or target_service != service_name:
             return (
                 f"{path}:{lineno}: cross-service import {target!r} "
-                f"forbidden in services/{service_name}"
+                f"forbidden in services/{service_name or ''}"
             )
     return None
 
@@ -77,22 +108,23 @@ def find_service_import_violations(services_root: Path) -> list[str]:
     violations: list[str] = []
     if not services_root.is_dir():
         return violations
-    service_dirs = sorted(
-        entry for entry in services_root.iterdir() if entry.is_dir() and entry.name != "__pycache__"
-    )
-    for service_dir in service_dirs:
-        service_name = service_dir.name
-        for path in _iter_python_files(service_dir):
-            tree = _parse_module(path, violations)
-            if tree is None:
+    for path in _iter_python_files(services_root):
+        relative = path.relative_to(services_root)
+        if len(relative.parts) == 1:
+            service_name = None if path.name == "__init__.py" else path.stem
+        else:
+            service_name = relative.parts[0]
+        relative_parts = relative.with_suffix("").parts
+        tree = _parse_module(path, violations)
+        if tree is None:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.Import, ast.ImportFrom)):
                 continue
-            for node in ast.walk(tree):
-                if not isinstance(node, (ast.Import, ast.ImportFrom)):
-                    continue
-                for target, lineno in _import_targets(node):
-                    message = _service_import_message(path, lineno, target, service_name)
-                    if message is not None:
-                        violations.append(message)
+            for target, lineno in _service_import_targets(node, relative_parts):
+                message = _service_import_message(path, lineno, target, service_name)
+                if message is not None:
+                    violations.append(message)
     return violations
 
 
@@ -149,6 +181,26 @@ def test_service_sibling_and_app_imports_are_reported(tmp_path: Path) -> None:
     assert "services.b" in joined
     assert "apps.video" in joined
     assert str(offending) in joined
+
+
+def test_relative_and_top_level_service_import_gaps_are_reported(tmp_path: Path) -> None:
+    service_a = tmp_path / "services" / "a"
+    service_a.mkdir(parents=True)
+    (service_a / "x.py").write_text(
+        "from ..b import sibling\nfrom . import local_ok\n", encoding="utf-8"
+    )
+    (tmp_path / "services" / "orphan.py").write_text(
+        "from services.b import sibling\nimport apps.video\n", encoding="utf-8"
+    )
+
+    violations = find_service_import_violations(tmp_path / "services")
+
+    joined = "\n".join(violations)
+    assert str(service_a / "x.py") in joined
+    assert "services.b" in joined
+    assert str(tmp_path / "services" / "orphan.py") in joined
+    assert "apps.video" in joined
+    assert "local_ok" not in joined
 
 
 def test_clean_core_and_service_imports_pass(tmp_path: Path) -> None:

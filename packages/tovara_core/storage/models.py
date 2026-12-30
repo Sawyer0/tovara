@@ -32,14 +32,14 @@ class _Record(BaseModel):
 
 
 class StoreConfigRecord(_Record):
-    id: int
+    id: Literal[1]
     shop_domain: str | None
     ig_user_id: str | None
-    plan_tier: str
+    plan_tier: Literal["free_byo_ai", "paid_high_volume", "paid_turnkey"]
     monthly_reply_cap: int
     replies_used_this_period: int
     billing_period_start_utc: str | None
-    outbound_paused: int
+    outbound_paused: Literal[0, 1]
     pause_reason: str | None
     two_way_ship_cost_cents: int
     promised_ship_days: int
@@ -126,8 +126,8 @@ class SkuSizeTableRecord(_Record):
     size_table_id: str
     product_id: str
     version: int
-    status: str
-    source_kind: str
+    status: Literal["draft_parsed", "approved", "archived"]
+    source_kind: Literal["shopify_html", "shopify_metafield", "manual_text"]
     fit_notes: str | None
     measurements_json: str
     ig_media_ids_json: str
@@ -139,7 +139,7 @@ class SkuSizeTableRecord(_Record):
 class IgInquiryRecord(_Record):
     inquiry_id: str
     external_event_id: str
-    source_kind: str
+    source_kind: Literal["comment", "dm"]
     ig_media_id: str | None
     product_id: str | None
     sender_igsid_hash: str | None
@@ -173,9 +173,9 @@ class AttributionRecord(_Record):
 
 class XrayRunRecord(_Record):
     run_id: str
-    trigger_kind: str
+    trigger_kind: Literal["manual", "scheduled_cron"]
     window_days: int
-    window_clamped_60d: int
+    window_clamped_60d: Literal[0, 1]
     findings_json: str
     created_at_utc: str
 
@@ -187,7 +187,7 @@ class McpEventSubscriptionRecord(_Record):
     callback_url: str
     client_secret: str
     expires_at_utc: str
-    active: int
+    active: Literal[0, 1]
     last_delivered_seq: int
     created_at_utc: str
 
@@ -197,6 +197,16 @@ class McpEventRecord(_Record):
     event_id: str
     event_name: str
     payload_json: str
+    created_at_utc: str
+
+
+class AuditLogRecord(_Record):
+    audit_id: str
+    actor: str
+    action: str
+    target_id: str | None
+    outcome: str
+    metadata_json: str
     created_at_utc: str
 
 

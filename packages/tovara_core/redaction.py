@@ -8,19 +8,24 @@ from typing import Any, cast
 
 _REDACTED = "[REDACTED]"
 
+_COOKIE_HEADER = re.compile(r"(?i)\b((?:set-)?cookie)\b[\"']?\s*([:=])\s*[\"']?[^\r\n\"']+[\"']?")
+_WEBHOOK_SIGNATURE_HEADER = re.compile(
+    r"(?i)\b(webhook[_-]signature)\b[\"']?\s*([:=])\s*[\"']?[^\r\n\"']+[\"']?"
+)
 _AUTHORIZATION_HEADER = re.compile(
-    r"(?i)\b(authorization|cookie|set-cookie)\b[\"']?\s*([:=])\s*"
+    r"(?i)\b(authorization)\b[\"']?\s*([:=])\s*"
     r"[\"']?(?:(?:Bearer|Basic|Digest|Token)\s+)?[A-Za-z0-9._~+/=-]+[\"']?"
 )
 _BEARER_OR_BASIC = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+")
 _ACTION_PATH = re.compile(r"(?i)(/actions/)([A-Za-z0-9._~-]+)")
+_WEBHOOK_PATH = re.compile(r"(?i)(/webhooks/[A-Za-z0-9_-]+/)([^/\s'\"?#]+)")
 _QUERY_SECRET = re.compile(
-    r"(?i)([?&](?:token|secret|capability|access_token|api_key|key)=)([^&\s'\"#]+)"
+    r"(?i)([?&][A-Za-z0-9_-]*(?:token|secret|key|signature|password|capability)=)"
+    r"([^&\s'\"#]+)"
 )
 _KEY_VALUE_SECRET = re.compile(
-    r"(?i)\b(client_secret|refresh_token|access_token|webhook_secret|"
-    r"webhook[_-]?signature|signature|secret|token|api[_-]?key|password)\b"
-    r"(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;\"']+)"
+    r"(?i)\b([A-Za-z0-9_-]*(?:token|secret|key|password|signature|credential))\b"
+    r"(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;&\"']+)"
 )
 _EMAIL = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
 _SENSITIVE_KEY = re.compile(
@@ -32,11 +37,18 @@ _SENSITIVE_KEY = re.compile(
 
 def redact_text(value: str) -> str:
     """Return text with sensitive headers, tokens, secrets, and emails scrubbed."""
-    redacted = _AUTHORIZATION_HEADER.sub(
+    redacted = _COOKIE_HEADER.sub(
         lambda match: f"{match.group(1)}{match.group(2)} {_REDACTED}", value
+    )
+    redacted = _WEBHOOK_SIGNATURE_HEADER.sub(
+        lambda match: f"{match.group(1)}{match.group(2)} {_REDACTED}", redacted
+    )
+    redacted = _AUTHORIZATION_HEADER.sub(
+        lambda match: f"{match.group(1)}{match.group(2)} {_REDACTED}", redacted
     )
     redacted = _BEARER_OR_BASIC.sub(lambda match: f"{match.group(1)} {_REDACTED}", redacted)
     redacted = _ACTION_PATH.sub(lambda match: f"{match.group(1)}{_REDACTED}", redacted)
+    redacted = _WEBHOOK_PATH.sub(lambda match: f"{match.group(1)}{_REDACTED}", redacted)
     redacted = _QUERY_SECRET.sub(lambda match: f"{match.group(1)}{_REDACTED}", redacted)
     redacted = _KEY_VALUE_SECRET.sub(
         lambda match: f"{match.group(1)}{match.group(2)}{_REDACTED}", redacted
@@ -55,6 +67,8 @@ def _redact_value(value: Any) -> Any:
         return redact_mapping(cast(Mapping[str, Any], value))
     if isinstance(value, list | tuple):
         return [_redact_value(item) for item in cast(list[Any] | tuple[Any, ...], value)]
+    if isinstance(value, set | frozenset):
+        return [_redact_value(item) for item in cast(set[Any] | frozenset[Any], value)]
     return value
 
 

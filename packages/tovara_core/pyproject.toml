@@ -13,5 +13,8 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["tovara_core"]
 package-dir = {tovara_core = "."}
+
+[tool.setuptools.packages.find]
+where = [".."]
+include = ["tovara_core*"]

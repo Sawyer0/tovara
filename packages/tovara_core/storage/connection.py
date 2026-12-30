@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import itertools
 import sqlite3
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
+
+_SAVEPOINT_SEQUENCE = itertools.count(1)
 
 
 def open_sqlite(db_path: Path) -> sqlite3.Connection:
@@ -28,7 +31,19 @@ def open_sqlite(db_path: Path) -> sqlite3.Connection:
 
 @contextmanager
 def immediate_transaction(conn: sqlite3.Connection) -> Generator[sqlite3.Connection]:
-    """Run a block inside an explicit BEGIN IMMEDIATE transaction."""
+    """Run a block inside an immediate transaction, re-entrant via savepoints."""
+    if conn.in_transaction:
+        savepoint = f"tovara_sp_{next(_SAVEPOINT_SEQUENCE)}"
+        conn.execute(f"SAVEPOINT {savepoint}")
+        try:
+            yield conn
+        except BaseException:
+            conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            raise
+        else:
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        return
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn

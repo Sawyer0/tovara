@@ -6,6 +6,18 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from tovara_core.storage.models import AuditLogRecord as AuditLogRecord
+
+__all__ = [
+    "ActionTokenActionType",
+    "ActionTokenAlreadyConsumedError",
+    "ActionTokenError",
+    "ActionTokenExpiredError",
+    "ActionTokenNotFoundError",
+    "ActionTokenRecord",
+    "AuditLogRecord",
+]
+
 ActionTokenActionType = Literal["approve_size_table", "pause_outbound", "upgrade_turnkey"]
 
 
@@ -19,20 +31,6 @@ class ActionTokenRecord(BaseModel):
     target_id: str
     expires_at_utc: str
     consumed_at_utc: str | None = None
-    created_at_utc: str
-
-
-class AuditLogRecord(BaseModel):
-    """Persisted audit log row."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    audit_id: str
-    actor: str
-    action: str
-    target_id: str | None = None
-    outcome: str
-    metadata_json: str = "{}"
     created_at_utc: str
 
 

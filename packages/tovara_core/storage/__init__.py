@@ -6,6 +6,7 @@ from tovara_core.storage.connection import immediate_transaction, open_sqlite
 from tovara_core.storage.events_outbox_repo import EventsOutboxRepository
 from tovara_core.storage.models import (
     AttributionRecord,
+    AuditLogRecord,
     IgInquiryRecord,
     InquiryStatus,
     McpEventRecord,
@@ -35,6 +36,7 @@ from tovara_core.storage.store_config_repo import StoreConfigRepository
 __all__ = [
     "TABLE_NAMES",
     "AttributionRecord",
+    "AuditLogRecord",
     "EventsOutboxRepository",
     "IgInquiryRecord",
     "InquiryNotFoundError",

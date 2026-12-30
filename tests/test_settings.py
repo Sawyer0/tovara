@@ -94,3 +94,11 @@ def test_load_settings_fails_loudly_for_missing_config(
         load_settings(missing_config)
 
     assert str(missing_config) in str(error.value)
+
+
+def test_settings_rejects_max_debounce_below_dm_debounce() -> None:
+    with pytest.raises(ValueError):
+        TovaraSettings(dm_debounce_ms=5000, max_debounce_ms=4000)
+
+    settings = TovaraSettings(dm_debounce_ms=5000, max_debounce_ms=5000)
+    assert settings.max_debounce_ms == 5000

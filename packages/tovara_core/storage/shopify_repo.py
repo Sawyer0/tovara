@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from pydantic import BaseModel
-
+from tovara_core.storage._records import insert_record, list_records, parse_record
 from tovara_core.storage.models import (
     ShopifyFulfillmentRecord,
     ShopifyOrderItemRecord,
@@ -16,45 +15,6 @@ from tovara_core.storage.models import (
 )
 
 
-def _parse[RecordT: BaseModel](model: type[RecordT], row: sqlite3.Row | None) -> RecordT | None:
-    return None if row is None else model.model_validate(dict(row))
-
-
-def _required[RecordT: BaseModel](model: type[RecordT], row: sqlite3.Row | None) -> RecordT:
-    parsed = _parse(model, row)
-    if parsed is None:
-        raise LookupError("expected row from RETURNING statement")
-    return parsed
-
-
-def _values(record: BaseModel) -> tuple[object, ...]:
-    return tuple(record.model_dump().values())
-
-
-def _upsert[RecordT: BaseModel](
-    conn: sqlite3.Connection,
-    table: str,
-    model: type[RecordT],
-    conflict_column: str,
-    record: BaseModel,
-) -> RecordT:
-    columns = tuple(model.model_fields)
-    names = ", ".join(columns)
-    marks = ", ".join("?" for _ in columns)
-    updates = ", ".join(
-        f"{column} = excluded.{column}" for column in columns if column != conflict_column
-    )
-    row = conn.execute(
-        f"""
-        INSERT INTO {table} ({names}) VALUES ({marks})
-        ON CONFLICT({conflict_column}) DO UPDATE SET {updates}
-        RETURNING *
-        """,
-        _values(record),
-    ).fetchone()
-    return _required(model, row)
-
-
 class ShopifyRepository:
     """Parameterized CRUD for synced Shopify entities."""
 
@@ -62,77 +22,134 @@ class ShopifyRepository:
         self._conn = conn
 
     def upsert_product(self, product: ShopifyProductRecord) -> ShopifyProductRecord:
-        return _upsert(self._conn, "shopify_products", ShopifyProductRecord, "product_id", product)
+        return insert_record(
+            self._conn,
+            "shopify_products",
+            ShopifyProductRecord,
+            product,
+            conflict_column="product_id",
+        )
 
     def get_product(self, product_id: str) -> ShopifyProductRecord | None:
         row = self._conn.execute(
             "SELECT * FROM shopify_products WHERE product_id = ?", (product_id,)
         ).fetchone()
-        return _parse(ShopifyProductRecord, row)
+        return parse_record(ShopifyProductRecord, row)
+
+    def list_products(self) -> list[ShopifyProductRecord]:
+        rows = self._conn.execute("SELECT * FROM shopify_products ORDER BY product_id").fetchall()
+        return list_records(ShopifyProductRecord, rows)
 
     def upsert_variant(self, variant: ShopifyVariantRecord) -> ShopifyVariantRecord:
-        return _upsert(self._conn, "shopify_variants", ShopifyVariantRecord, "variant_id", variant)
+        return insert_record(
+            self._conn,
+            "shopify_variants",
+            ShopifyVariantRecord,
+            variant,
+            conflict_column="variant_id",
+        )
 
     def get_variant(self, variant_id: str) -> ShopifyVariantRecord | None:
         row = self._conn.execute(
             "SELECT * FROM shopify_variants WHERE variant_id = ?", (variant_id,)
         ).fetchone()
-        return _parse(ShopifyVariantRecord, row)
+        return parse_record(ShopifyVariantRecord, row)
+
+    def list_variants(self, product_id: str | None = None) -> list[ShopifyVariantRecord]:
+        if product_id is None:
+            rows = self._conn.execute(
+                "SELECT * FROM shopify_variants ORDER BY product_id, variant_id"
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM shopify_variants WHERE product_id = ? ORDER BY variant_id",
+                (product_id,),
+            ).fetchall()
+        return list_records(ShopifyVariantRecord, rows)
 
     def list_variants_for_product(self, product_id: str) -> list[ShopifyVariantRecord]:
-        rows = self._conn.execute(
-            "SELECT * FROM shopify_variants WHERE product_id = ? ORDER BY variant_id",
-            (product_id,),
-        ).fetchall()
-        return [ShopifyVariantRecord.model_validate(dict(row)) for row in rows]
+        return self.list_variants(product_id)
 
     def upsert_order(self, order: ShopifyOrderRecord) -> ShopifyOrderRecord:
-        return _upsert(self._conn, "shopify_orders", ShopifyOrderRecord, "order_id", order)
+        return insert_record(
+            self._conn,
+            "shopify_orders",
+            ShopifyOrderRecord,
+            order,
+            conflict_column="order_id",
+        )
 
     def get_order(self, order_id: str) -> ShopifyOrderRecord | None:
         row = self._conn.execute(
             "SELECT * FROM shopify_orders WHERE order_id = ?", (order_id,)
         ).fetchone()
-        return _parse(ShopifyOrderRecord, row)
+        return parse_record(ShopifyOrderRecord, row)
+
+    def list_orders(self) -> list[ShopifyOrderRecord]:
+        rows = self._conn.execute(
+            "SELECT * FROM shopify_orders ORDER BY created_at_utc, order_id"
+        ).fetchall()
+        return list_records(ShopifyOrderRecord, rows)
 
     def upsert_order_item(self, item: ShopifyOrderItemRecord) -> ShopifyOrderItemRecord:
-        return _upsert(
+        return insert_record(
             self._conn,
             "shopify_order_items",
             ShopifyOrderItemRecord,
-            "line_item_id",
             item,
+            conflict_column="line_item_id",
         )
 
-    def list_order_items(self, order_id: str) -> list[ShopifyOrderItemRecord]:
-        rows = self._conn.execute(
-            "SELECT * FROM shopify_order_items WHERE order_id = ? ORDER BY line_item_id",
-            (order_id,),
-        ).fetchall()
-        return [ShopifyOrderItemRecord.model_validate(dict(row)) for row in rows]
+    def list_order_items(self, order_id: str | None = None) -> list[ShopifyOrderItemRecord]:
+        if order_id is None:
+            rows = self._conn.execute(
+                "SELECT * FROM shopify_order_items ORDER BY order_id, line_item_id"
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM shopify_order_items WHERE order_id = ? ORDER BY line_item_id",
+                (order_id,),
+            ).fetchall()
+        return list_records(ShopifyOrderItemRecord, rows)
 
     def upsert_fulfillment(self, fulfillment: ShopifyFulfillmentRecord) -> ShopifyFulfillmentRecord:
-        return _upsert(
+        return insert_record(
             self._conn,
             "shopify_fulfillments",
             ShopifyFulfillmentRecord,
-            "fulfillment_id",
             fulfillment,
+            conflict_column="fulfillment_id",
         )
 
-    def list_fulfillments(self, order_id: str) -> list[ShopifyFulfillmentRecord]:
-        rows = self._conn.execute(
-            "SELECT * FROM shopify_fulfillments WHERE order_id = ? ORDER BY fulfillment_id",
-            (order_id,),
-        ).fetchall()
-        return [ShopifyFulfillmentRecord.model_validate(dict(row)) for row in rows]
+    def list_fulfillments(self, order_id: str | None = None) -> list[ShopifyFulfillmentRecord]:
+        if order_id is None:
+            rows = self._conn.execute(
+                "SELECT * FROM shopify_fulfillments ORDER BY order_id, fulfillment_id"
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM shopify_fulfillments WHERE order_id = ? ORDER BY fulfillment_id",
+                (order_id,),
+            ).fetchall()
+        return list_records(ShopifyFulfillmentRecord, rows)
 
     def upsert_refund(self, refund: ShopifyRefundRecord) -> ShopifyRefundRecord:
-        return _upsert(self._conn, "shopify_refunds", ShopifyRefundRecord, "refund_id", refund)
+        return insert_record(
+            self._conn,
+            "shopify_refunds",
+            ShopifyRefundRecord,
+            refund,
+            conflict_column="refund_id",
+        )
 
-    def list_refunds(self, order_id: str) -> list[ShopifyRefundRecord]:
-        rows = self._conn.execute(
-            "SELECT * FROM shopify_refunds WHERE order_id = ? ORDER BY refund_id",
-            (order_id,),
-        ).fetchall()
-        return [ShopifyRefundRecord.model_validate(dict(row)) for row in rows]
+    def list_refunds(self, order_id: str | None = None) -> list[ShopifyRefundRecord]:
+        if order_id is None:
+            rows = self._conn.execute(
+                "SELECT * FROM shopify_refunds ORDER BY order_id, refund_id"
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM shopify_refunds WHERE order_id = ? ORDER BY refund_id",
+                (order_id,),
+            ).fetchall()
+        return list_records(ShopifyRefundRecord, rows)

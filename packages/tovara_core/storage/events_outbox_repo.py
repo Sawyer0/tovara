@@ -11,6 +11,7 @@ from typing import Any
 
 from tovara_core.clock import Clock, format_utc
 from tovara_core.storage.connection import immediate_transaction
+from tovara_core.storage.events_catalog_repo import EventsCatalogMixin
 from tovara_core.storage.models import OutboxJobKind, OutboxJobRecord
 
 
@@ -18,7 +19,7 @@ def _parse(row: sqlite3.Row | None) -> OutboxJobRecord | None:
     return None if row is None else OutboxJobRecord.model_validate(dict(row))
 
 
-class EventsOutboxRepository:
+class EventsOutboxRepository(EventsCatalogMixin):
     """Queue, claim, complete, and fail durable outbox jobs."""
 
     def __init__(self, conn: sqlite3.Connection) -> None:
@@ -37,45 +38,45 @@ class EventsOutboxRepository:
     ) -> OutboxJobRecord:
         if max_attempts < 1:
             raise ValueError("max_attempts must be >= 1")
-        resolved_job_id = job_id if job_id is not None else f"job_{uuid.uuid4().hex}"
-        now = clock.now_iso()
-        payload_json = json.dumps(dict(payload), sort_keys=True)
-        run_after = run_after_utc if run_after_utc is not None else now
-        sql = """
-            INSERT INTO outbox_jobs (
-                job_id, kind, dedupe_key, payload_json, status, attempts,
-                max_attempts, run_after_utc, last_error, created_at_utc
-            ) VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, NULL, ?)
-        """
-        params: tuple[object, ...] = (
-            resolved_job_id,
-            kind,
-            dedupe_key,
-            payload_json,
-            max_attempts,
-            run_after,
-            now,
-        )
-        if dedupe_key is None:
-            row = self._conn.execute(sql + " RETURNING *", params).fetchone()
+        with immediate_transaction(self._conn):
+            now = clock.now_iso()
+            if dedupe_key is not None:
+                existing_row = self._conn.execute(
+                    """
+                    SELECT * FROM outbox_jobs
+                    WHERE dedupe_key = ? AND status IN ('pending', 'running')
+                    LIMIT 1
+                    """,
+                    (dedupe_key,),
+                ).fetchone()
+                existing = _parse(existing_row)
+                if existing is not None:
+                    return existing
+            resolved_job_id = job_id if job_id is not None else f"job_{uuid.uuid4().hex}"
+            payload_json = json.dumps(dict(payload), sort_keys=True)
+            run_after = run_after_utc if run_after_utc is not None else now
+            row = self._conn.execute(
+                """
+                INSERT INTO outbox_jobs (
+                    job_id, kind, dedupe_key, payload_json, status, attempts,
+                    max_attempts, run_after_utc, last_error, created_at_utc
+                ) VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, NULL, ?)
+                RETURNING *
+                """,
+                (
+                    resolved_job_id,
+                    kind,
+                    dedupe_key,
+                    payload_json,
+                    max_attempts,
+                    run_after,
+                    now,
+                ),
+            ).fetchone()
             parsed = _parse(row)
             if parsed is None:
                 raise RuntimeError("outbox job insert returned no row")
             return parsed
-        row = self._conn.execute(
-            sql + " ON CONFLICT(dedupe_key) DO NOTHING RETURNING *", params
-        ).fetchone()
-        if row is not None:
-            parsed = _parse(row)
-            if parsed is not None:
-                return parsed
-        existing = self._conn.execute(
-            "SELECT * FROM outbox_jobs WHERE dedupe_key = ?", (dedupe_key,)
-        ).fetchone()
-        parsed_existing = _parse(existing)
-        if parsed_existing is None:
-            raise RuntimeError(f"dedupe_key {dedupe_key} vanished after conflict")
-        return parsed_existing
 
     def claim_due_outbox_job(
         self, clock: Clock, *, kinds: Sequence[OutboxJobKind] | None = None

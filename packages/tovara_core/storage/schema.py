@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 from tovara_core.clock import Clock
+from tovara_core.settings import TovaraSettings
+from tovara_core.storage.connection import immediate_transaction
 
 TABLE_NAMES: tuple[str, ...] = (
     "store_config",
@@ -173,7 +176,7 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     """,
     """
     CREATE TABLE IF NOT EXISTS outbox_jobs (
-        job_id TEXT PRIMARY KEY, kind TEXT NOT NULL, dedupe_key TEXT UNIQUE,
+        job_id TEXT PRIMARY KEY, kind TEXT NOT NULL, dedupe_key TEXT,
         payload_json TEXT NOT NULL DEFAULT '{}',
         status TEXT NOT NULL DEFAULT 'pending'
             CHECK (status IN ('pending', 'running', 'completed', 'dead_letter')),
@@ -199,6 +202,11 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     )
     """,
     """
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_jobs_active_dedupe
+        ON outbox_jobs (dedupe_key)
+        WHERE dedupe_key IS NOT NULL AND status IN ('pending', 'running')
+    """,
+    """
     CREATE INDEX IF NOT EXISTS idx_outbox_jobs_due
         ON outbox_jobs (status, run_after_utc, created_at_utc)
     """,
@@ -209,17 +217,30 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
 )
 
 
-def initialize_schema(conn: sqlite3.Connection, clock: Clock) -> None:
+def initialize_schema(
+    conn: sqlite3.Connection,
+    clock: Clock,
+    *,
+    settings: TovaraSettings | None = None,
+) -> None:
     """Create all 16 application tables and seed the singleton store_config row."""
-    for statement in _SCHEMA_STATEMENTS:
-        conn.execute(statement)
-    conn.execute(
-        """
-        INSERT OR IGNORE INTO store_config (
-            id, plan_tier, monthly_reply_cap, replies_used_this_period,
-            outbound_paused, two_way_ship_cost_cents, promised_ship_days,
-            connector_ids_json, session_epoch, updated_at_utc
-        ) VALUES (1, 'free_byo_ai', 25, 0, 0, 1200, 5, '{}', 0, ?)
-        """,
-        (clock.now_iso(),),
-    )
+    resolved = settings if settings is not None else TovaraSettings()
+    with immediate_transaction(conn):
+        for statement in _SCHEMA_STATEMENTS:
+            conn.execute(statement)
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO store_config (
+                id, plan_tier, monthly_reply_cap, replies_used_this_period,
+                outbound_paused, two_way_ship_cost_cents, promised_ship_days,
+                connector_ids_json, session_epoch, updated_at_utc
+            ) VALUES (1, 'free_byo_ai', ?, 0, 0, ?, ?, ?, 0, ?)
+            """,
+            (
+                resolved.monthly_reply_cap_default,
+                resolved.two_way_ship_cost_cents_default,
+                resolved.promised_ship_days_default,
+                json.dumps(resolved.connector_ids, sort_keys=True),
+                clock.now_iso(),
+            ),
+        )
