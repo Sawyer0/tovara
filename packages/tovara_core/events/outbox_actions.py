@@ -34,6 +34,7 @@ from tovara_core.gateway import (
     StripeGatewayAdapter,
 )
 from tovara_core.settings import TovaraSettings
+from tovara_core.storage import EventsOutboxRepository
 
 
 def _optional_str(payload: Mapping[str, Any], key: str) -> str | None:
@@ -50,6 +51,25 @@ def _require_str(payload: Mapping[str, Any], key: str) -> str:
     if value is None:
         raise ValueError(f"outbox job payload requires {key!r}")
     return value
+
+
+def _record_founder_upgrade_deferred(
+    conn: sqlite3.Connection,
+    clock: Clock,
+    payload: Mapping[str, Any],
+) -> None:
+    inquiry_id = _optional_str(payload, "inquiry_id")
+    EventsOutboxRepository(conn).append_audit_log(
+        actor="system",
+        action="founder_upgrade_alert_deferred",
+        outcome="queued_for_turnkey_delivery",
+        clock=clock,
+        target_id=inquiry_id,
+        metadata={
+            "alert_kind": "founder_upgrade",
+            "event_name": _optional_str(payload, "event_name"),
+        },
+    )
 
 
 async def run_debounce_flush(
@@ -101,6 +121,7 @@ async def run_deliver_mcp_webhook(
         )
         return
     if _optional_str(payload, "alert_kind") == "founder_upgrade":
+        await asyncio.to_thread(_record_founder_upgrade_deferred, conn, clock, payload)
         return
     event_name = _optional_str(payload, "event_name")
     if event_name is None:

@@ -25,6 +25,7 @@ from tovara_core.dispatch import (
     validate_and_claim_sizing_reply,
 )
 from tovara_core.events import OutboxRunner
+from tovara_core.events.outbox_store import compute_retry_delay_seconds
 from tovara_core.gateway import SpriteTaskHoldClient
 from tovara_core.settings import TovaraSettings
 from tovara_core.storage import (
@@ -481,6 +482,90 @@ async def test_deliver_mcp_webhook_retries_then_dead_letters(env: OutboxEnv) -> 
         assert stored_subscription.last_delivered_seq == 0
     finally:
         await runner.aclose()
+
+
+def test_retry_backoff_grows_exponentially_and_is_capped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fixed_upper(_low: float, _high: float) -> float:
+        return 1.0
+
+    def fixed_lower(_low: float, _high: float) -> float:
+        return 0.5
+
+    monkeypatch.setattr("tovara_core.events.outbox_store.random.uniform", fixed_upper)
+    assert [compute_retry_delay_seconds(attempt) for attempt in (1, 2, 3, 4)] == [
+        30,
+        60,
+        120,
+        240,
+    ]
+    assert compute_retry_delay_seconds(5) == 480
+    assert compute_retry_delay_seconds(10) == 3600
+    assert compute_retry_delay_seconds(1, base_delay_seconds=10.0, max_delay_seconds=50.0) == 10
+    assert compute_retry_delay_seconds(4, base_delay_seconds=10.0, max_delay_seconds=50.0) == 50
+    monkeypatch.setattr("tovara_core.events.outbox_store.random.uniform", fixed_lower)
+    assert compute_retry_delay_seconds(1) == 15
+    assert compute_retry_delay_seconds(2) == 30
+
+
+async def test_founder_upgrade_alert_records_deferred_audit(env: OutboxEnv) -> None:
+    inquiry = _new_comment(env, "founder_alert_audit_1")
+    _enqueue_deadman(env, inquiry.inquiry_id)
+    runner = OutboxRunner(env.conn, env.settings, env.clock, resolver=_public_resolver)
+    try:
+        assert await runner.run_once() is True
+        assert await runner.run_once() is True
+    finally:
+        await runner.aclose()
+    audits = [
+        audit
+        for audit in EventsOutboxRepository(env.conn).list_audit_logs(20)
+        if audit.action == "founder_upgrade_alert_deferred"
+    ]
+    assert len(audits) == 1
+    assert audits[0].outcome == "queued_for_turnkey_delivery"
+    assert audits[0].target_id == inquiry.inquiry_id
+
+
+async def test_stripe_unpaid_complete_session_does_not_upgrade_plan(env: OutboxEnv) -> None:
+    env.settings.connector_ids["stripe"] = "conn_stripe"
+
+    def gateway_receive(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "id": "cs_unpaid",
+                "status": "complete",
+                "payment_status": "unpaid",
+                "metadata": {"plan_tier": "paid_turnkey"},
+            },
+        )
+
+    EventsOutboxRepository(env.conn).enqueue_outbox_job(
+        "stripe_fetch_verify",
+        {"checkout_session_id": "cs_unpaid", "plan_tier": "paid_turnkey"},
+        env.clock,
+    )
+    runner = OutboxRunner(
+        env.conn,
+        env.settings,
+        env.clock,
+        http_transport=httpx.MockTransport(gateway_receive),
+    )
+    try:
+        assert await runner.run_once() is True
+    finally:
+        await runner.aclose()
+    assert StoreConfigRepository(env.conn).get().plan_tier == "free_byo_ai"
+    audits = [
+        audit
+        for audit in EventsOutboxRepository(env.conn).list_audit_logs(20)
+        if audit.action == "stripe_fetch_verify"
+    ]
+    assert len(audits) == 1
+    assert audits[0].outcome == "verified"
+    assert audits[0].target_id == "cs_unpaid"
 
 
 async def test_shopify_fetch_verify_fetches_canonical_order_through_gateway(

@@ -11,7 +11,12 @@ from tovara_core.events.sep3415_service import (
     enqueue_pending_subscription_deliveries,
     list_event_definitions,
 )
-from tovara_core.events.ssrf_guard import SsrfBlockedError, is_blocked_ip, validate_callback_url
+from tovara_core.events.ssrf_guard import (
+    SsrfBlockedError,
+    is_blocked_ip,
+    pin_request_url,
+    validate_callback_url,
+)
 from tovara_core.events.webhook_signer import sign_standard_webhook, verify_standard_webhook
 
 __all__ = [
@@ -26,6 +31,7 @@ __all__ = [
     "enqueue_pending_subscription_deliveries",
     "is_blocked_ip",
     "list_event_definitions",
+    "pin_request_url",
     "sign_standard_webhook",
     "validate_callback_url",
     "verify_standard_webhook",

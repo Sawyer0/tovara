@@ -91,9 +91,12 @@ def create_webhook_router() -> APIRouter:
             return JSONResponse(status_code=401, content={"detail": "unauthorized"})
         if _content_length_exceeds_cap(request):
             return JSONResponse(status_code=413, content={"detail": "payload too large"})
-        body = await request.body()
-        if len(body) > MAX_WEBHOOK_BODY_BYTES:
-            return JSONResponse(status_code=413, content={"detail": "payload too large"})
+        body_buffer = bytearray()
+        async for chunk in request.stream():
+            body_buffer.extend(chunk)
+            if len(body_buffer) > MAX_WEBHOOK_BODY_BYTES:
+                return JSONResponse(status_code=413, content={"detail": "payload too large"})
+        body = bytes(body_buffer)
         payload: dict[str, Any] = {}
         if source != "cron":
             try:

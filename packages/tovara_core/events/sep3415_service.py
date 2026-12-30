@@ -103,11 +103,14 @@ class Sep3415EventService:
         if resolved_ttl <= 0:
             raise ValueError("ttl_ms must be positive")
         requested_seq = parse_event_cursor(cursor) if cursor is not None else None
-        await asyncio.to_thread(
+        validated_ips = await asyncio.to_thread(
             ssrf_guard.validate_callback_url,
             delivery_url,
             app_env=self._settings.app_env,
             resolver=self._resolver,
+        )
+        pinned_url, host_header, extensions = ssrf_guard.pin_request_url(
+            delivery_url, validated_ips
         )
         nonce = secrets.token_urlsafe(24)
         message_id = f"ver_{uuid.uuid4().hex}"
@@ -123,13 +126,15 @@ class Sep3415EventService:
             payload=body_bytes,
         )
         headers["content-type"] = "application/json"
+        headers["host"] = host_header
         try:
             response = await self._http_client.post(
-                delivery_url,
+                pinned_url,
                 content=body_bytes,
                 headers=headers,
                 timeout=5.0,
                 follow_redirects=False,
+                extensions=extensions,
             )
         except httpx.HTTPError as error:
             raise WebhookVerificationError("webhook verification request failed") from error

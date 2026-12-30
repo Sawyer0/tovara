@@ -26,6 +26,7 @@ from tovara_core.events import (
     WebhookVerificationError,
     is_blocked_ip,
     list_event_definitions,
+    pin_request_url,
     sign_standard_webhook,
     validate_callback_url,
     verify_standard_webhook,
@@ -189,6 +190,23 @@ def test_ssrf_allows_local_loopback_http_and_public_addresses() -> None:
     ) == ("93.184.216.34",)
 
 
+def test_pin_request_url_rewrites_host_with_original_host_and_sni() -> None:
+    pinned_url, host_header, extensions = pin_request_url(
+        "https://hooks.example.com:8443/sep3415?x=1", ("93.184.216.34",)
+    )
+    assert pinned_url == "https://93.184.216.34:8443/sep3415?x=1"
+    assert host_header == "hooks.example.com:8443"
+    assert extensions == {"sni_hostname": "hooks.example.com"}
+    ipv6_url, ipv6_host, ipv6_extensions = pin_request_url(
+        "https://[2001:db8::10]/hook", ("2001:db8::20",)
+    )
+    assert ipv6_url == "https://[2001:db8::20]/hook"
+    assert ipv6_host == "[2001:db8::10]"
+    assert ipv6_extensions == {"sni_hostname": "2001:db8::10"}
+    with pytest.raises(SsrfBlockedError):
+        pin_request_url("https://hooks.example.com/hook", ())
+
+
 def test_standard_webhook_signature_matches_manual_hmac() -> None:
     raw_key = b"tovara-webhook-key"
     encoded = base64.b64encode(raw_key).decode("ascii")
@@ -306,7 +324,10 @@ async def test_subscribe_handshake_signed_delivery_and_unsubscribe(env: EventEnv
         assert len(state.requests) == 1
         handshake = state.requests[0]
         assert handshake.method == "POST"
-        assert str(handshake.url) == callback_url
+        assert handshake.url.host == "93.184.216.34"
+        assert handshake.url.path == "/sep3415"
+        assert handshake.headers["host"] == "hooks.example.com"
+        assert handshake.extensions["sni_hostname"] == "hooks.example.com"
         handshake_body = cast(dict[str, Any], json.loads(handshake.content))
         assert set(handshake_body) == {"type", "challenge"}
         assert handshake_body["type"] == "verification"
@@ -319,6 +340,12 @@ async def test_subscribe_handshake_signed_delivery_and_unsubscribe(env: EventEnv
         processed = await runner.drain()
         assert processed == 1
         assert len(state.deliveries) == 1
+        assert len(state.requests) == 2
+        delivery_request = state.requests[1]
+        assert delivery_request.url.host == "93.184.216.34"
+        assert delivery_request.url.path == "/sep3415"
+        assert delivery_request.headers["host"] == "hooks.example.com"
+        assert delivery_request.extensions["sni_hostname"] == "hooks.example.com"
         envelope = state.deliveries[0]
         assert envelope == {
             "eventId": event.event_id,

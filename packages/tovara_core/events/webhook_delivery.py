@@ -84,11 +84,14 @@ async def deliver_subscription_event(
     if loaded is None:
         return
     subscription, record = loaded
-    await asyncio.to_thread(
+    validated_ips = await asyncio.to_thread(
         ssrf_guard.validate_callback_url,
         subscription.callback_url,
         app_env=settings.app_env,
         resolver=resolver,
+    )
+    pinned_url, host_header, extensions = ssrf_guard.pin_request_url(
+        subscription.callback_url, validated_ips
     )
     body_bytes = json.dumps(
         build_event_envelope(record),
@@ -103,13 +106,15 @@ async def deliver_subscription_event(
         payload=body_bytes,
     )
     headers["content-type"] = "application/json"
+    headers["host"] = host_header
     try:
         response = await http_client.post(
-            subscription.callback_url,
+            pinned_url,
             content=body_bytes,
             headers=headers,
             timeout=5.0,
             follow_redirects=False,
+            extensions=extensions,
         )
     except httpx.HTTPError as error:
         raise RuntimeError(f"webhook delivery request failed: {type(error).__name__}") from error

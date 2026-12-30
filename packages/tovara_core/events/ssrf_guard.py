@@ -6,7 +6,7 @@ import ipaddress
 import socket
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
-from urllib.parse import SplitResult, urlsplit
+from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"})
 
@@ -137,3 +137,24 @@ def validate_callback_url(
         if is_blocked_ip(address, allow_loopback=allow_loopback):
             raise SsrfBlockedError(f"callback host {host!r} resolves to blocked address")
     return tuple(addresses)
+
+
+def pin_request_url(
+    url: str,
+    validated_ips: tuple[str, ...],
+) -> tuple[str, str, dict[str, str]]:
+    """Pin the outbound URL host to a validated IP while preserving Host and SNI."""
+    if not validated_ips or not validated_ips[0].strip():
+        raise SsrfBlockedError("at least one validated IP is required")
+    parsed = urlsplit(url.strip())
+    original_host = parsed.hostname
+    if not original_host:
+        raise SsrfBlockedError("callback url must include a host")
+    pinned_ip = validated_ips[0].strip()
+    ip_host = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+    pinned_netloc = f"{ip_host}:{parsed.port}" if parsed.port is not None else ip_host
+    pinned_url = urlunsplit(
+        (parsed.scheme, pinned_netloc, parsed.path, parsed.query, parsed.fragment)
+    )
+    host_header = parsed.netloc
+    return pinned_url, host_header, {"sni_hostname": original_host}

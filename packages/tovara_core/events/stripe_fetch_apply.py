@@ -42,7 +42,7 @@ def apply_stripe_checkout_session(
     payment_status = _lower_str(session.get("payment_status"))
     status = _lower_str(session.get("status"))
     plan_tier = _valid_plan_tier(_as_mapping(session.get("metadata")))
-    upgraded = plan_tier is not None and (payment_status == "paid" or status == "complete")
+    upgraded = plan_tier is not None and payment_status == "paid"
     outcome = "upgraded" if upgraded else "verified"
     events = EventsOutboxRepository(conn)
     with immediate_transaction(conn):

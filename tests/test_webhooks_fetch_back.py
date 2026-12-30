@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -220,6 +220,18 @@ async def test_webhook_auth_body_cap_and_malformed_json(tmp_path: Path) -> None:
                 headers={"content-type": "application/json"},
             )
             assert too_large.status_code == 413
+            assert EventsOutboxRepository(conn).count_active_outbox_jobs() == 0
+
+            async def oversized_chunks() -> AsyncIterator[bytes]:
+                for _ in range(4):
+                    yield b"x" * (80 * 1024)
+
+            chunked_too_large = await client.post(
+                f"/webhooks/shopify/{_INGRESS_TOKEN}",
+                content=oversized_chunks(),
+                headers={"content-type": "application/json"},
+            )
+            assert chunked_too_large.status_code == 413
             assert EventsOutboxRepository(conn).count_active_outbox_jobs() == 0
 
             malformed = await client.post(
