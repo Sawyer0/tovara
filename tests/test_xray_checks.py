@@ -492,6 +492,63 @@ def test_stalled_chargeback_exposure_unshipped_and_scan_stalled(tmp_path: Path) 
         conn.close()
 
 
+def test_stalled_chargeback_exposure_flags_fulfilled_but_scan_stalled_order(
+    tmp_path: Path,
+) -> None:
+    conn, clock, settings = _open_store(tmp_path)
+    try:
+        repo = ShopifyRepository(conn)
+        repo.upsert_order(
+            _build_order(
+                "ord_shipped_stalled",
+                _iso_days_ago(clock, 20),
+                7500,
+                customer_hash="cust_shipped",
+                fulfillment_status="fulfilled",
+            )
+        )
+        repo.upsert_fulfillment(
+            _build_fulfillment(
+                "ful_shipped_stalled",
+                "ord_shipped_stalled",
+                _iso_days_ago(clock, 12),
+                last_scan_at_utc=_iso_days_ago(clock, 7),
+                delivered_at_utc=None,
+            )
+        )
+        repo.upsert_order(
+            _build_order(
+                "ord_delivered_fulfilled",
+                _iso_days_ago(clock, 20),
+                9000,
+                customer_hash="cust_delivered",
+                fulfillment_status="fulfilled",
+            )
+        )
+        repo.upsert_fulfillment(
+            _build_fulfillment(
+                "ful_delivered_fulfilled",
+                "ord_delivered_fulfilled",
+                _iso_days_ago(clock, 12),
+                last_scan_at_utc=_iso_days_ago(clock, 8),
+                delivered_at_utc=_iso_days_ago(clock, 1),
+            )
+        )
+
+        envelope = evaluate_stalled_chargeback_exposure(conn, settings, clock)
+
+        assert envelope.confidence == "verified"
+        assert envelope.estimated_leak_cents == 7500
+        assert envelope.sample_size == 2
+        assert [str(entry["order_id"]) for entry in envelope.evidence] == ["ord_shipped_stalled"]
+        entry = envelope.evidence[0]
+        assert entry["reason"] == "scan_stalled"
+        assert entry["fulfillment_id"] == "ful_shipped_stalled"
+        assert entry["total_cents"] == 7500
+    finally:
+        conn.close()
+
+
 def test_xray_checks_empty_store_return_insufficient_sample(tmp_path: Path) -> None:
     conn, clock, settings = _open_store(tmp_path)
     try:

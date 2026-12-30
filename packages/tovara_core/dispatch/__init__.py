@@ -120,7 +120,7 @@ def check_store_gates(store: StoreConfigRecord) -> None:
         store.plan_tier == "free_byo_ai"
         and store.replies_used_this_period >= store.monthly_reply_cap
     ):
-        raise PolicyRejectionError("MONTHLY_CAP_REACHED", "monthly reply cap reached")
+        raise PolicyRejectionError("PLAN_CAP_REACHED", "monthly reply cap reached")
 
 
 def check_inquiry_gates(

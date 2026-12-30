@@ -17,7 +17,6 @@ from tovara_core.storage import (
 from tovara_core.xray.models import ProvenanceEnvelope, age_days
 
 CHECK_ID = "bracketing_and_fake_vips"
-MIN_ORDER_AGE_DAYS = 30.0
 
 
 def _group_items_by_order(
@@ -161,14 +160,14 @@ def evaluate_bracketing_and_fake_vips(
     conn: sqlite3.Connection, settings: TovaraSettings, clock: Clock
 ) -> ProvenanceEnvelope:
     """Detect multi-size bracketing and high-refund Fake-VIP buyers on aged orders."""
-    del settings
     shopify = ShopifyRepository(conn)
     config = StoreConfigRepository(conn).get()
     now = clock.now_utc()
+    min_order_age_days = float(settings.post_drop_age_days)
     eligible_orders = [
         order
         for order in shopify.list_orders()
-        if age_days(order.created_at_utc, now) >= MIN_ORDER_AGE_DAYS
+        if age_days(order.created_at_utc, now) >= min_order_age_days
     ]
     sample_size = len(eligible_orders)
     if sample_size == 0:
@@ -179,7 +178,10 @@ def evaluate_bracketing_and_fake_vips(
             sample_size=0,
             sample_floor=1,
             estimated_leak_cents=None,
-            headline="No orders aged at least 30 days available for bracketing analysis",
+            headline=(
+                f"No orders aged at least {settings.post_drop_age_days} days "
+                "available for bracketing analysis"
+            ),
             evidence=[],
         )
     items_by_order = _group_items_by_order(shopify.list_order_items())

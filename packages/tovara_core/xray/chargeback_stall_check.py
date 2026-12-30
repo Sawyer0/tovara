@@ -61,9 +61,7 @@ def evaluate_stalled_chargeback_exposure(
     orders = [
         order
         for order in shopify.list_orders()
-        if order.financial_status == "paid"
-        and order.cancelled_at_utc is None
-        and order.fulfillment_status != "fulfilled"
+        if order.financial_status == "paid" and order.cancelled_at_utc is None
     ]
     sample_size = len(orders)
     if sample_size == 0:
@@ -86,7 +84,7 @@ def evaluate_stalled_chargeback_exposure(
         fulfillments = fulfillments_by_order.get(order.order_id, [])
         created_age = age_days(order.created_at_utc, now)
         if not fulfillments:
-            if created_age > promised_ship_days:
+            if order.fulfillment_status != "fulfilled" and created_age > promised_ship_days:
                 exposure += order.total_cents
                 evidence.append(
                     {

@@ -36,22 +36,22 @@ def _parse_metafields_json(raw: str) -> dict[str, Any]:
     return cast(dict[str, Any], decoded) if isinstance(decoded, dict) else {}
 
 
-def _resolve_source_kind(metafields: dict[str, Any], raw_techpack_text: str | None) -> _SourceKind:
+def _parse_with_source(
+    body_html: str,
+    metafields: dict[str, Any],
+    raw_techpack_text: str | None,
+) -> tuple[dict[str, dict[str, float]], _SourceKind]:
     if raw_techpack_text is not None and raw_techpack_text.strip():
         try:
-            parse_size_table("", {}, raw_techpack_text)
+            return parse_size_table("", {}, raw_techpack_text), "manual_text"
         except SizeTableParseError:
             pass
-        else:
-            return "manual_text"
     if metafields:
         try:
-            parse_size_table("", metafields, None)
+            return parse_size_table("", metafields, None), "shopify_metafield"
         except SizeTableParseError:
             pass
-        else:
-            return "shopify_metafield"
-    return "shopify_html"
+    return parse_size_table(body_html, metafields, raw_techpack_text), "shopify_html"
 
 
 class SizingTableService:
@@ -75,8 +75,7 @@ class SizingTableService:
             raise ProductNotFoundError(product_id)
         metafields = _parse_metafields_json(product.metafields_json)
         body_html = product.body_html or ""
-        measurements = parse_size_table(body_html, metafields, raw_techpack_text)
-        source_kind = _resolve_source_kind(metafields, raw_techpack_text)
+        measurements, source_kind = _parse_with_source(body_html, metafields, raw_techpack_text)
         existing = self._inquiry_repo.list_size_tables_for_product(product_id)
         version = max((table.version for table in existing), default=0) + 1
         table = SkuSizeTableRecord(

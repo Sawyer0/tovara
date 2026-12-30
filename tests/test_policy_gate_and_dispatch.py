@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from collections.abc import Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
@@ -157,6 +159,7 @@ def _new_dm_awaiting(
         sender_igsid_hash=sender_igsid_hash,
         sender_reply_target_id="dm_thread",
     )
+    env.clock.advance(env.settings.dm_debounce_ms / 1000)
     return flush_debouncing_inquiry(env.conn, record.inquiry_id, env.clock)
 
 
@@ -294,7 +297,7 @@ def test_three_dm_fragments_coalesce_into_one_awaiting_inquiry(env: DispatchEnv)
     assert third.coalesced_text == "yo\nim 5'11 180\nboxy hoodie M or L?"
     assert third.debounce_until_utc == "2026-01-01T00:00:05.800Z"
     assert _events(env) == []
-    assert len(_outbox_jobs(env, "debounce_flush")) == 1
+    assert len(_outbox_jobs(env, "debounce_flush")) == 3
 
     env.clock.advance(2.9)
     stored = SizingInquiryRepository(env.conn).get_inquiry(first.inquiry_id)
@@ -323,7 +326,120 @@ def test_three_dm_fragments_coalesce_into_one_awaiting_inquiry(env: DispatchEnv)
     assert len(_events(env)) == 1
     inquiry_count = env.conn.execute("SELECT COUNT(*) FROM ig_inquiries").fetchone()[0]
     assert inquiry_count == 1
-    assert len(_outbox_jobs(env, "debounce_flush")) == 1
+    assert len(_outbox_jobs(env, "debounce_flush")) == 3
+
+
+def test_dm_coalescing_preserves_event_id_and_dedupes_fragment_redelivery(
+    env: DispatchEnv,
+) -> None:
+    first = ingest_or_coalesce_inquiry(
+        env.conn,
+        env.settings,
+        env.clock,
+        external_event_id="dm_evt_1",
+        source_kind="dm",
+        text="yo",
+        ig_media_id="media_1",
+        product_id="prod_1",
+        sender_igsid_hash="sender_hash",
+        sender_reply_target_id="thread_1",
+    )
+    env.clock.advance(1.5)
+    second = ingest_or_coalesce_inquiry(
+        env.conn,
+        env.settings,
+        env.clock,
+        external_event_id="dm_evt_2",
+        source_kind="dm",
+        text="im 5'11 180",
+        ig_media_id="media_1",
+        product_id="prod_1",
+        sender_igsid_hash="sender_hash",
+        sender_reply_target_id="thread_1",
+    )
+    assert second.inquiry_id == first.inquiry_id
+    assert second.external_event_id == "dm_evt_1"
+    assert second.coalesced_text == "yo\nim 5'11 180"
+
+    replay_first = ingest_or_coalesce_inquiry(
+        env.conn,
+        env.settings,
+        env.clock,
+        external_event_id="dm_evt_1",
+        source_kind="dm",
+        text="yo",
+        ig_media_id="media_1",
+        product_id="prod_1",
+        sender_igsid_hash="sender_hash",
+        sender_reply_target_id="thread_1",
+    )
+    replay_second = ingest_or_coalesce_inquiry(
+        env.conn,
+        env.settings,
+        env.clock,
+        external_event_id="dm_evt_2",
+        source_kind="dm",
+        text="im 5'11 180",
+        ig_media_id="media_1",
+        product_id="prod_1",
+        sender_igsid_hash="sender_hash",
+        sender_reply_target_id="thread_1",
+    )
+    stored = SizingInquiryRepository(env.conn).get_inquiry(first.inquiry_id)
+    assert stored is not None
+    assert replay_first.inquiry_id == first.inquiry_id
+    assert replay_second.inquiry_id == first.inquiry_id
+    assert stored.coalesced_text == "yo\nim 5'11 180"
+    assert stored.external_event_id == "dm_evt_1"
+    assert env.conn.execute("SELECT COUNT(*) FROM ig_inquiries").fetchone()[0] == 1
+    assert _events(env) == []
+    assert len(_outbox_jobs(env, "debounce_flush")) == 2
+
+
+def test_flush_debouncing_inquiry_waits_for_extended_window(env: DispatchEnv) -> None:
+    first = ingest_or_coalesce_inquiry(
+        env.conn,
+        env.settings,
+        env.clock,
+        external_event_id="dm_wait_1",
+        source_kind="dm",
+        text="yo",
+        ig_media_id="media_1",
+        product_id="prod_1",
+        sender_igsid_hash="sender_hash",
+        sender_reply_target_id="thread_1",
+    )
+    env.clock.advance(1.5)
+    extended = ingest_or_coalesce_inquiry(
+        env.conn,
+        env.settings,
+        env.clock,
+        external_event_id="dm_wait_2",
+        source_kind="dm",
+        text="what size?",
+        ig_media_id="media_1",
+        product_id="prod_1",
+        sender_igsid_hash="sender_hash",
+        sender_reply_target_id="thread_1",
+    )
+    assert extended.debounce_until_utc == "2026-01-01T00:00:04.500Z"
+
+    env.clock.advance(1.5)
+    early = flush_debouncing_inquiry(env.conn, first.inquiry_id, env.clock)
+    assert early.status == "debouncing"
+    assert _events(env) == []
+    rescheduled = [
+        job
+        for job in _outbox_jobs(env, "debounce_flush")
+        if job.run_after_utc == "2026-01-01T00:00:04.500Z"
+        and job.dedupe_key == f"debounce_reschedule:{first.inquiry_id}:2026-01-01T00:00:04.500Z"
+    ]
+    assert len(rescheduled) == 1
+
+    env.clock.advance(1.5)
+    flushed = flush_debouncing_inquiry(env.conn, first.inquiry_id, env.clock)
+    assert flushed.status == "awaiting_agent"
+    assert len(_events(env)) == 1
 
 
 def test_dm_debounce_twelve_second_ceiling_splits_inquiry(env: DispatchEnv) -> None:
@@ -386,7 +502,7 @@ def test_dm_debounce_twelve_second_ceiling_splits_inquiry(env: DispatchEnv) -> N
     events = _events(env)
     assert len(events) == 1
     assert _payload(events[0])["inquiry_id"] == first.inquiry_id
-    assert len(_outbox_jobs(env, "debounce_flush")) == 2
+    assert len(_outbox_jobs(env, "debounce_flush")) == 9
 
 
 def test_stage1_noise_filtering_duplicate_event_and_normal_comment(env: DispatchEnv) -> None:
@@ -551,7 +667,7 @@ def test_policy_gate_rejects_store_state_text_epoch_and_promises(env: DispatchEn
         },
         env.clock,
     )
-    _reject(env, inquiry.inquiry_id, "MONTHLY_CAP_REACHED")
+    _reject(env, inquiry.inquiry_id, "PLAN_CAP_REACHED")
     store_repo.update_fields({"monthly_reply_cap": 25, "replies_used_this_period": 0}, env.clock)
     _reject(env, inquiry.inquiry_id, "REPLY_TOO_LONG", reply_text="x" * 901)
     for text in (
@@ -574,6 +690,70 @@ def test_policy_gate_rejects_store_state_text_epoch_and_promises(env: DispatchEn
     assert store_repo.get().replies_used_this_period == 0
     assert _outbox_jobs(env) == []
     assert EventsOutboxRepository(env.conn).list_audit_logs() == []
+
+
+def test_policy_gate_monthly_cap_allows_exactly_one_last_claim(env: DispatchEnv) -> None:
+    store_repo = StoreConfigRepository(env.conn)
+    store_repo.update_fields({"monthly_reply_cap": 1, "replies_used_this_period": 0}, env.clock)
+    first = _new_comment(env, "cap_1")
+    second = _new_comment(env, "cap_2")
+    plan = _claim(env, first.inquiry_id, key="cap_key_1")
+    assert plan.idempotent_replay is False
+    assert store_repo.get().replies_used_this_period == 1
+
+    _reject(env, second.inquiry_id, "PLAN_CAP_REACHED", key="cap_key_2")
+    stored_second = SizingInquiryRepository(env.conn).get_inquiry(second.inquiry_id)
+    assert stored_second is not None and stored_second.status == "awaiting_agent"
+    assert store_repo.get().replies_used_this_period == 1
+    assert _outbox_jobs(env) == []
+
+
+def test_policy_gate_monthly_cap_serializes_concurrent_claims(tmp_path: Path) -> None:
+    clock = ManualClock()
+    settings = TovaraSettings(data_dir=tmp_path)
+    conn = open_sqlite(tmp_path / "tovara.sqlite")
+    initialize_schema(conn, clock, settings=settings)
+    StoreConfigRepository(conn).update_fields(
+        {"shop_domain": "shop.example.com", "monthly_reply_cap": 1}, clock
+    )
+    _seed_catalog(conn, clock)
+    env = DispatchEnv(conn=conn, clock=clock, settings=settings)
+    first = _new_comment(env, "race_cap_1")
+    second = _new_comment(env, "race_cap_2")
+    barrier = threading.Barrier(2)
+    database_path = tmp_path / "tovara.sqlite"
+
+    def attempt(inquiry_id: str, key: str) -> str:
+        worker_conn = open_sqlite(database_path)
+        try:
+            barrier.wait(timeout=5)
+            try:
+                validate_and_claim_sizing_reply(
+                    worker_conn,
+                    settings,
+                    clock,
+                    inquiry_id=inquiry_id,
+                    idempotency_key=key,
+                    recommended_size="L",
+                    variant_id="var_l",
+                    cited_measurements_cm={"chest_cm": 60.96},
+                    reply_text="Size L fits you best.",
+                )
+            except PolicyRejectionError as error:
+                return error.code
+            return "claimed"
+        finally:
+            worker_conn.close()
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first_future = pool.submit(attempt, first.inquiry_id, "race_key_1")
+            second_future = pool.submit(attempt, second.inquiry_id, "race_key_2")
+            outcomes = [first_future.result(timeout=10), second_future.result(timeout=10)]
+        assert sorted(outcomes) == ["PLAN_CAP_REACHED", "claimed"]
+        assert StoreConfigRepository(conn).get().replies_used_this_period == 1
+    finally:
+        conn.close()
 
 
 def test_policy_gate_rejects_expired_comment_and_dm_windows(env: DispatchEnv) -> None:
@@ -747,6 +927,55 @@ def test_post_connect_5xx_and_timeout_escalate_without_retry(env: DispatchEnv) -
     }
     assert len(EventsOutboxRepository(env.conn).list_audit_logs()) == 2
     assert StoreConfigRepository(env.conn).get().replies_used_this_period == 2
+
+
+def test_client_4xx_escalates_without_quota_rollback_or_retry(env: DispatchEnv) -> None:
+    inquiry = _new_comment(env, "client_4xx_1")
+    plan = _claim(env, inquiry.inquiry_id, key="client_4xx_key")
+    result = finalize_reply_dispatch(
+        env.conn,
+        env.settings,
+        env.clock,
+        inquiry_id=inquiry.inquiry_id,
+        idempotency_key=plan.idempotency_key,
+        outcome="client_4xx",
+        status_code=400,
+        error_message="bad request",
+    )
+    assert result.status == "escalated"
+    assert result.status_reason == "client_4xx:400"
+    assert result.dispatched_at_utc == env.clock.now_iso()
+    assert StoreConfigRepository(env.conn).get().replies_used_this_period == 1
+
+    jobs = _outbox_jobs(env)
+    assert len(jobs) == 1
+    assert jobs[0].kind == "deliver_mcp_webhook"
+    assert jobs[0].dedupe_key == f"reply_escalation:{inquiry.inquiry_id}"
+    assert json.loads(jobs[0].payload_json) == {
+        "event_name": "ig.sizing_reply_escalated",
+        "inquiry_id": inquiry.inquiry_id,
+        "outcome": "client_4xx",
+        "status_code": 400,
+        "error": "bad request",
+    }
+    audits = EventsOutboxRepository(env.conn).list_audit_logs()
+    assert len(audits) == 1
+    assert audits[0].outcome == "escalated"
+    assert audits[0].action == "escalate_ig_inquiry"
+
+    repeated = finalize_reply_dispatch(
+        env.conn,
+        env.settings,
+        env.clock,
+        inquiry_id=inquiry.inquiry_id,
+        idempotency_key=plan.idempotency_key,
+        outcome="client_4xx",
+        status_code=400,
+        error_message="bad request",
+    )
+    assert repeated == result
+    assert len(_outbox_jobs(env)) == 1
+    assert len(EventsOutboxRepository(env.conn).list_audit_logs()) == 1
 
 
 @pytest.mark.parametrize(
