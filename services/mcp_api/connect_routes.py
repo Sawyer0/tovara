@@ -127,9 +127,10 @@ async def upgrade_plan(request: Request) -> HTMLResponse:
     raw_plan = payload.get("plan")
     plan = raw_plan.strip() if isinstance(raw_plan, str) and raw_plan.strip() else "paid_turnkey"
     base_url = str(request.base_url).rstrip("/")
+    price_id = getattr(_state(request, "facade").settings, "stripe_price_id", None) or plan
     checkout_payload = {
         "mode": "subscription",
-        "line_items": [{"price": plan, "quantity": 1}],
+        "line_items": [{"price": price_id, "quantity": 1}],
         "client_reference_id": plan,
         "metadata": {"store_id": "1", "plan_tier": plan},
         "success_url": f"{base_url}/connect?upgrade=success",

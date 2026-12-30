@@ -131,12 +131,14 @@ class SpritesGatewayClient:
         json_body: Any,
         headers: dict[str, str],
         timeout_seconds: float,
+        form_body: Any = None,
     ) -> tuple[dict[str, Any] | None, GatewayTransportError | None, float | None]:
         try:
             response = await self._http_client.request(
                 method,
                 url,
-                json=json_body,
+                json=json_body if form_body is None else None,
+                data=form_body,
                 headers=headers,
                 timeout=timeout_seconds,
             )
@@ -181,6 +183,7 @@ class SpritesGatewayClient:
         headers: dict[str, str] | None = None,
         timeout_seconds: float = 10.0,
         retry_post_connect: bool = True,
+        form_body: Any = None,
     ) -> dict[str, Any]:
         """Send a request through the gateway and return the parsed JSON object."""
         url = self._build_url(provider, path)
@@ -194,6 +197,7 @@ class SpritesGatewayClient:
                 json_body=json_body,
                 headers=clean_headers,
                 timeout_seconds=timeout_seconds,
+                form_body=form_body,
             )
             if error is None:
                 assert payload is not None

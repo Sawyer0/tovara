@@ -68,6 +68,8 @@ class TovaraSettings(BaseModel):
     shopify_cost_floor_ratio: float = Field(default=0.2, gt=0, le=1)
     bootstrap_token: str | None = None
     connector_ids: dict[str, str] = Field(default_factory=dict)
+    stripe_provider: str = "stripe"
+    stripe_price_id: str | None = None
 
     @model_validator(mode="after")
     def _validate_debounce_bounds(self) -> Self:

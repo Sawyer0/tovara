@@ -63,7 +63,7 @@ class McpCoreFacade:
         self._meta = MetaGatewayAdapter(self._gateway, ig_user_id=ig_user_id)
         self._slack = SlackGatewayAdapter(self._gateway)
         self._resend = ResendGatewayAdapter(self._gateway)
-        self._stripe = StripeGatewayAdapter(self._gateway)
+        self._stripe = StripeGatewayAdapter(self._gateway, provider=self._settings.stripe_provider)
         self._owns_event_service = event_service is None
         self._event_service = (
             event_service
