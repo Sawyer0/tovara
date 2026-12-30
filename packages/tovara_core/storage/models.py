@@ -49,6 +49,7 @@ class StoreConfigRecord(_Record):
     webhook_ingress_token_hash: str | None
     mcp_bearer_token_hash: str | None
     admin_session_secret_hash: str | None
+    bootstrap_claimed: Literal[0, 1] = 0
     connector_ids_json: str
     session_epoch: int
     last_failover_alert_utc: str | None

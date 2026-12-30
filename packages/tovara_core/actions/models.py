@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict
 from tovara_core.storage.models import AuditLogRecord as AuditLogRecord
 
 __all__ = [
+    "ACTION_TOKEN_ACTION_TYPES",
     "ActionTokenActionType",
     "ActionTokenAlreadyConsumedError",
     "ActionTokenError",
@@ -16,9 +17,15 @@ __all__ = [
     "ActionTokenNotFoundError",
     "ActionTokenRecord",
     "AuditLogRecord",
+    "UnsupportedActionTypeError",
 ]
 
 ActionTokenActionType = Literal["approve_size_table", "pause_outbound", "upgrade_turnkey"]
+ACTION_TOKEN_ACTION_TYPES: tuple[ActionTokenActionType, ...] = (
+    "approve_size_table",
+    "pause_outbound",
+    "upgrade_turnkey",
+)
 
 
 class ActionTokenRecord(BaseModel):
@@ -56,3 +63,7 @@ class ActionTokenAlreadyConsumedError(ActionTokenError):
     """Raised when an action token has already been consumed."""
 
     code: str = "already_consumed"
+
+
+class UnsupportedActionTypeError(ValueError):
+    """Raised when a stored action token has an unsupported action type."""

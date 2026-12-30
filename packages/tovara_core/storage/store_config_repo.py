@@ -7,6 +7,7 @@ from collections.abc import Mapping
 
 from tovara_core.clock import Clock
 from tovara_core.storage.connection import immediate_transaction
+from tovara_core.storage.events_outbox_repo import EventsOutboxRepository
 from tovara_core.storage.models import StoreConfigRecord
 
 _MUTABLE_COLUMNS: frozenset[str] = frozenset(
@@ -26,6 +27,7 @@ _MUTABLE_COLUMNS: frozenset[str] = frozenset(
         "webhook_ingress_token_hash",
         "mcp_bearer_token_hash",
         "admin_session_secret_hash",
+        "bootstrap_claimed",
         "connector_ids_json",
         "session_epoch",
         "last_failover_alert_utc",
@@ -65,6 +67,32 @@ class StoreConfigRepository:
             f"UPDATE store_config SET {assignments} WHERE id = 1 RETURNING *",
             tuple(merged.values()),
         ).fetchone()
+        return _record(row)
+
+    def claim_bootstrap_admin(
+        self, admin_session_secret_hash: str, clock: Clock
+    ) -> StoreConfigRecord | None:
+        """Atomically claim the one-time bootstrap admin session secret."""
+        now = clock.now_iso()
+        with immediate_transaction(self._conn):
+            row = self._conn.execute(
+                """
+                UPDATE store_config
+                SET admin_session_secret_hash = ?, bootstrap_claimed = 1, updated_at_utc = ?
+                WHERE id = 1 AND bootstrap_claimed = 0
+                RETURNING *
+                """,
+                (admin_session_secret_hash, now),
+            ).fetchone()
+            if row is None:
+                return None
+            EventsOutboxRepository(self._conn).append_audit_log(
+                "bootstrap",
+                "claim_bootstrap_admin",
+                "claimed",
+                clock,
+                target_id="store_config",
+            )
         return _record(row)
 
     def set_outbound_pause(
