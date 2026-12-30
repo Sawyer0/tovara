@@ -9,7 +9,7 @@ import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlparse
 
 DEFAULT_SPRITE_HTTP_PORT = 8080
 REQUIRED_PROVIDERS = ("shopify", "meta", "slack", "stripe", "resend", "llm")
@@ -235,14 +235,15 @@ def provision_store_sprite(
             if result.returncode != 0:
                 raise ProvisioningCommandError(argv, result)
             executed.append(tuple(result.argv) if result.argv else argv)
-    bootstrap_url = f"{base_url}/connect?{urlencode({'bootstrap_token': bootstrap_token})}"
+    bootstrap_url = f"{base_url}/connect"
     masked = f"{bootstrap_token[:5]}...{bootstrap_token[-4:]}"
+    hint = f"One-time bootstrap token ({masked}); claim at {bootstrap_url} (POST /connect/claim)"
     return ProvisionResult(
         sprite_name=sprite_name,
         commands_executed=executed,
         planned_commands=commands,
         connector_bindings=connector_ids,
         bootstrap_url=bootstrap_url,
-        bootstrap_token_hint=f"One-time bootstrap token ({masked}); claim via {base_url}/connect",
+        bootstrap_token_hint=hint,
         dry_run=request.dry_run,
     )

@@ -16,6 +16,7 @@ from tovara_core.gateway import (
     SlackGatewayAdapter,
     SpritesGatewayClient,
 )
+from tovara_core.settings import validate_public_https_url
 from tovara_core.storage import SizingInquiryRepository, StoreConfigRecord, StoreConfigRepository
 
 from .decider import TurnkeyDecider
@@ -26,7 +27,6 @@ from .notifications import (
 )
 
 _ACTION_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
-_DEFAULT_BASE_URL = "http://sprite.internal"
 
 
 def _load_store(conn: sqlite3.Connection) -> StoreConfigRecord:
@@ -39,13 +39,11 @@ def _latest_size_table_id(conn: sqlite3.Connection, product_id: str) -> str | No
 
 
 def _mint_action_token(
-    conn: sqlite3.Connection,
-    clock: Clock,
-    action_type: ActionTokenActionType,
-    target_id: str,
+    conn: sqlite3.Connection, clock: Clock, action_type: ActionTokenActionType, target_id: str
 ) -> str:
-    service = ActionTokenService(conn, clock)
-    return service.mint_token(action_type, target_id, _ACTION_TOKEN_TTL_SECONDS)
+    return ActionTokenService(conn, clock).mint_token(
+        action_type, target_id, _ACTION_TOKEN_TTL_SECONDS
+    )
 
 
 class TurnkeyAutopilotSubscriber:
@@ -97,10 +95,14 @@ class TurnkeyAutopilotSubscriber:
             await gateway.aclose()
 
     def _resolve_base_url(self, payload: Mapping[str, Any]) -> str:
-        payload_url = payload.get("base_url")
-        if isinstance(payload_url, str) and payload_url.strip():
-            return payload_url.strip()
-        return self._base_url or _DEFAULT_BASE_URL
+        raw = payload.get("base_url")
+        fallback = (self._base_url or "").strip() or self._facade.settings.public_base_url
+        candidate = raw.strip() if isinstance(raw, str) and raw.strip() else fallback
+        return validate_public_https_url(
+            candidate,
+            app_env=self._facade.settings.app_env,
+            allow_query_fragment=False,
+        )
 
     async def handle_event(self, event_name: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Gate by paid_turnkey tier before any adapter or Connector call."""
@@ -138,12 +140,7 @@ class TurnkeyAutopilotSubscriber:
                 "reason": "decider_failed",
                 "error": type(error).__name__,
             }
-        combined: dict[str, Any] = {
-            "handled": True,
-            "event_name": "ig.sizing_inquiry_received",
-        }
-        combined.update(result)
-        return combined
+        return {"handled": True, "event_name": "ig.sizing_inquiry_received", **result}
 
     async def _handle_drop_event(
         self,
@@ -159,6 +156,7 @@ class TurnkeyAutopilotSubscriber:
         table_raw = payload.get("size_table_id")
         size_table_id: str | None = table_raw if isinstance(table_raw, str) and table_raw else None
         try:
+            base_url = self._resolve_base_url(payload)
             if size_table_id is None:
                 size_table_id = await asyncio.to_thread(
                     _latest_size_table_id, self._facade.conn, product_id
@@ -170,7 +168,7 @@ class TurnkeyAutopilotSubscriber:
                 "approve_size_table",
                 size_table_id or product_id,
             )
-            action_url = build_action_url(self._resolve_base_url(payload), token)
+            action_url = build_action_url(base_url, token)
             notification = await send_drop_approval_notification(
                 slack_adapter=self._ensure_slack_adapter(),
                 resend_adapter=self._ensure_resend_adapter(),
@@ -215,6 +213,7 @@ class TurnkeyAutopilotSubscriber:
         confidence_raw = payload.get("confidence")
         confidence = confidence_raw if isinstance(confidence_raw, str) else None
         try:
+            base_url = self._resolve_base_url(payload)
             token = await asyncio.to_thread(
                 _mint_action_token,
                 self._facade.conn,
@@ -222,7 +221,7 @@ class TurnkeyAutopilotSubscriber:
                 "pause_outbound",
                 "store_config",
             )
-            action_url = build_action_url(self._resolve_base_url(payload), token)
+            action_url = build_action_url(base_url, token)
             notification = await send_xray_alert_notification(
                 slack_adapter=self._ensure_slack_adapter(),
                 resend_adapter=self._ensure_resend_adapter(),

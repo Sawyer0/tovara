@@ -73,12 +73,14 @@ uv run python scripts/run_tier1_gate.py
 Runtime configuration is loaded from `config/defaults.yaml` and overridden by
 environment variables read only in `packages/tovara_core/settings.py`. See
 `.env.example` for local names: `APP_ENV`, `DATA_DIR`, `GATEWAY_BASE_URL`,
-`SPRITE_TASK_SOCKET_PATH`, API version fields, `BOOTSTRAP_TOKEN`, and
-`CONNECTOR_IDS` (a JSON object mapping `shopify`, `meta`, `slack`, `stripe`,
-`resend`, and `llm` to Fly Sprites Connector IDs). Never place third-party
-credentials (`SHOPIFY_ACCESS_TOKEN`, `META_ACCESS_TOKEN`, `SLACK_BOT_TOKEN`,
-`STRIPE_SECRET_KEY`, `RESEND_API_KEY`, `OPENAI_API_KEY`, or `SPRITES_TOKEN`)
-inside the Sprite runtime.
+`SPRITE_TASK_SOCKET_PATH`, API version fields, `BOOTSTRAP_TOKEN`,
+`PUBLIC_BASE_URL` (must use `https://` outside `APP_ENV=local`),
+`STRIPE_PRICE_IDS` (JSON mapping `paid_high_volume` and `paid_turnkey` to Stripe
+Price IDs), and `CONNECTOR_IDS` (JSON mapping `shopify`, `meta`, `slack`,
+`stripe`, `resend`, and `llm` to Fly Sprites Connector IDs). Never place
+third-party credentials (`SHOPIFY_ACCESS_TOKEN`, `META_ACCESS_TOKEN`,
+`SLACK_BOT_TOKEN`, `STRIPE_SECRET_KEY`, `RESEND_API_KEY`, `OPENAI_API_KEY`, or
+`SPRITES_TOKEN`) inside the Sprite runtime.
 
 `services.mcp_api.main.create_sprite_app()` composes the FastAPI app (MCP
 server, webhook hint ingress, `/connect`, `/actions/{token}`, `/status`, and
@@ -87,20 +89,28 @@ Graph API v22.0 sandbox used behind a real Custom HTTP Connector URL.
 
 ## Connect and Action Links
 
-- `GET /connect?bootstrap_token=<token>` claims the one-time bootstrap token
-  into an `HttpOnly; Secure; SameSite=Lax` `__Host-tovara_admin` cookie
+- `GET /connect` renders the bootstrap login form when unauthenticated (query
+  tokens such as `?bootstrap_token=...` are ignored with `401`).
+  `POST /connect/claim` atomically claims the one-time bootstrap token once
+  (`store_config.bootstrap_claimed = 1`, returning `409` on replay) into an
+  `HttpOnly; Secure; SameSite=Lax` `__Host-tovara_admin` cookie
   (`tovara_admin_dev` only when `APP_ENV=local`) and renders connector health,
-  MCP token rotation, kill switch, Stripe upgrade, and simulated drop controls.
+  MCP token rotation, kill switch, allowlisted Stripe upgrade
+  (`paid_high_volume`, `paid_turnkey`), and simulated drop controls.
 - `POST /connect/rotate-mcp-token`, `POST /connect/pause`,
   `POST /connect/upgrade`, and `POST /connect/trigger-drop` require the admin
-  cookie.
+  cookie. `POST /connect/upgrade` derives return URLs strictly from
+  `PUBLIC_BASE_URL` and validates the Stripe Checkout URL scheme before
+  rendering. `POST /connect/trigger-drop` seeds a comment through the `meta`
+  Connector sandbox endpoint and enqueues a `meta_fetch_verify` outbox job.
 - `GET /actions/{token}` is a read-only preview rendered for link unfurlers and
   never mutates state. `POST /actions/{token}` atomically consumes the
   single-use token and executes `approve_size_table`, `pause_outbound`, or
-  `upgrade_turnkey`.
+  `upgrade_turnkey` inside one SQLite transaction (rolling back token
+  consumption if the target mutation fails).
 - All `/connect` and `/actions/{token}` HTML escapes dynamic values and sends
   `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, and
-  `Content-Security-Policy` with `frame-ancestors 'none'`.
+  `Content-Security-Policy: default-src 'self'; style-src 'self'; frame-ancestors 'none'`.
 
 ## Drop Day Demo
 

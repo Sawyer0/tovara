@@ -24,3 +24,7 @@ meta_read_rps: 1.8
 shopify_cost_floor_ratio: 0.2
 bootstrap_token: null
 connector_ids: {}
+public_base_url: http://localhost:8080
+stripe_price_ids:
+  paid_high_volume: price_tovara_high_volume
+  paid_turnkey: price_tovara_turnkey

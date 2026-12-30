@@ -11,11 +11,13 @@ from datetime import timedelta
 from typing import cast
 
 from tovara_core.actions.models import (
+    ACTION_TOKEN_ACTION_TYPES,
     ActionTokenActionType,
     ActionTokenAlreadyConsumedError,
     ActionTokenExpiredError,
     ActionTokenNotFoundError,
     ActionTokenRecord,
+    UnsupportedActionTypeError,
 )
 from tovara_core.clock import Clock, format_utc
 from tovara_core.storage.connection import immediate_transaction
@@ -26,9 +28,12 @@ def _hash_token(raw_token: str) -> str:
 
 
 def _row_to_record(row: sqlite3.Row) -> ActionTokenRecord:
+    raw_action_type = cast(str, row["action_type"])
+    if raw_action_type not in ACTION_TOKEN_ACTION_TYPES:
+        raise UnsupportedActionTypeError(f"unsupported action_type: {raw_action_type}")
     return ActionTokenRecord(
         token_hash=cast(str, row["token_hash"]),
-        action_type=cast(ActionTokenActionType, row["action_type"]),
+        action_type=raw_action_type,
         target_id=cast(str, row["target_id"]),
         expires_at_utc=cast(str, row["expires_at_utc"]),
         consumed_at_utc=cast(str | None, row["consumed_at_utc"]),
