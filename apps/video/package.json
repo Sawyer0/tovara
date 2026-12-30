@@ -1,0 +1,45 @@
+{
+  "name": "tovara-video",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "studio": "remotion studio",
+    "typecheck": "tsc --noEmit",
+    "verify:assets": "node scripts/verify-assets.mjs",
+    "gen:audio": "node scripts/generate-audio.mjs",
+    "qa:timing": "node scripts/dump-timing.mjs",
+    "qa:timing:check": "node scripts/dump-timing.mjs --check",
+    "qa:static": "node scripts/qa.mjs static",
+    "qa:sheets": "node scripts/qa.mjs sheets",
+    "qa:cuts": "node scripts/qa.mjs cuts",
+    "qa:motion": "node scripts/qa.mjs motion",
+    "qa:audit": "node scripts/qa.mjs audit",
+    "qa:all": "node scripts/qa.mjs all",
+    "render:all": "node scripts/render-all.mjs"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.552",
+    "@remotion/fonts": "4.0.552",
+    "@remotion/media": "4.0.552",
+    "@remotion/media-utils": "4.0.552",
+    "@remotion/motion-blur": "4.0.552",
+    "@remotion/noise": "4.0.552",
+    "@remotion/paths": "4.0.552",
+    "@remotion/shapes": "4.0.552",
+    "@remotion/transitions": "4.0.552",
+    "@remotion/zod-types": "4.0.552",
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
+    "remotion": "4.0.552",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.1",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "typescript": "5.9.3"
+  }
+}
