@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import ast
+import json
 import re
 from collections.abc import Iterator
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -88,6 +90,70 @@ def find_frontend_line_violations(root: Path) -> list[str]:
             violations.append(
                 f"{path}: {line_count} lines exceeds {FRONTEND_MAX_LINES}-line frontend limit"
             )
+    return violations
+
+
+_EXACT_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
+
+
+def _check_package_pin(
+    pkg_path: Path,
+    section_name: str,
+    pkg_name: str,
+    ver: str,
+) -> list[str]:
+    violations: list[str] = []
+    if pkg_name == "@remotion/sfx":
+        violations.append(f"{pkg_path}: {section_name}.@remotion/sfx is forbidden")
+    if not _EXACT_SEMVER_RE.match(ver):
+        violations.append(
+            f"{pkg_path}: {section_name}.{pkg_name}={ver!r} must be an exact x.y.z pin"
+        )
+    if pkg_name.startswith("@remotion/") and ver != "4.0.552":
+        violations.append(f"{pkg_path}: expected {pkg_name}==4.0.552, got {ver!r}")
+    return violations
+
+
+def _validate_pin_section(
+    pkg_path: Path,
+    section_name: str,
+    raw_section: object,
+    required_versions: dict[str, str],
+) -> list[str]:
+    if not isinstance(raw_section, dict):
+        return [f"{pkg_path}: {section_name} must be an object"]
+    section = cast(dict[str, object], raw_section)
+    violations: list[str] = []
+    for pkg_name, raw_ver in section.items():
+        violations.extend(_check_package_pin(pkg_path, section_name, pkg_name, str(raw_ver)))
+    for req_pkg, req_ver in required_versions.items():
+        if section.get(req_pkg) != req_ver:
+            violations.append(f"{pkg_path}: expected {req_pkg}=={req_ver}")
+    return violations
+
+
+def find_video_package_pin_violations(root: Path) -> list[str]:
+    pkg_path = root / "apps" / "video" / "package.json"
+    if not pkg_path.is_file():
+        return []
+    raw_decoded: object = json.loads(pkg_path.read_text(encoding="utf-8"))
+    if not isinstance(raw_decoded, dict):
+        return [f"{pkg_path}: package.json must be a JSON object"]
+    decoded = cast(dict[str, object], raw_decoded)
+    violations = _validate_pin_section(
+        pkg_path,
+        "dependencies",
+        decoded.get("dependencies", {}),
+        {"remotion": "4.0.552"},
+    )
+    violations.extend(
+        _validate_pin_section(
+            pkg_path,
+            "devDependencies",
+            decoded.get("devDependencies", {}),
+            {"typescript": "5.9.3"},
+        )
+    )
     return violations
 
 
@@ -681,11 +747,46 @@ def test_security_headers_required() -> None:
         assert token in joined
 
 
+def test_video_package_pin_enforcement(tmp_path: Path) -> None:
+    video_root = tmp_path / "apps" / "video"
+    video_root.mkdir(parents=True)
+    (video_root / "package.json").write_text(
+        json.dumps(
+            {
+                "dependencies": {
+                    "remotion": "^4.0.552",
+                    "@remotion/sfx": "4.0.552",
+                    "@remotion/media": "4.0.500",
+                },
+                "devDependencies": {"typescript": "7.0.0"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    violations = find_video_package_pin_violations(tmp_path)
+    assert len(violations) == 5
+    joined = "\n".join(violations)
+    assert "@remotion/sfx is forbidden" in joined
+    assert "@remotion/media==4.0.552" in joined
+
+    (video_root / "package.json").write_text(
+        json.dumps(
+            {
+                "dependencies": {"remotion": "4.0.552", "@remotion/media": "4.0.552"},
+                "devDependencies": {"typescript": "5.9.3"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert find_video_package_pin_violations(tmp_path) == []
+
+
 def test_repository_architecture_rules_pass() -> None:
     assert find_backend_line_violations(REPO_ROOT) == []
     assert find_service_sql_violations(REPO_ROOT) == []
     assert find_async_db_violations_in_root(REPO_ROOT) == []
     assert find_outbox_parity_violations(REPO_ROOT / "packages", REPO_ROOT / "services") == []
+    assert find_video_package_pin_violations(REPO_ROOT) == []
     src_root = REPO_ROOT / "apps" / "video" / "src"
     if not src_root.is_dir():
         pytest.skip("apps/video/src is not present in this slice")

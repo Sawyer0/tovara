@@ -37,6 +37,7 @@ htmlcov/
 node_modules/
 .next/
 *.tsbuildinfo
+*.mp4
 out/
 dist/
 .cache/
