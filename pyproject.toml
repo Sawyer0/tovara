@@ -1,0 +1,59 @@
+[project]
+name = "tovara"
+version = "0.1.0"
+description = "Tovara appless Drop & Margin MCP agent on Fly.io Sprites"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "fastmcp>=4.2.7,<5",
+  "httpx>=0.28,<1",
+  "mcp>=2.0,<3",
+  "pydantic>=2.10,<3",
+  "pydantic-settings>=2.7,<3",
+  "pyyaml>=6.0",
+  "tovara-core",
+  "uvicorn>=0.34,<1",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pyright>=1.1.390,<2",
+  "pytest>=8.3,<9",
+  "pytest-asyncio>=0.25,<1",
+  "pytest-xdist>=3.6,<4",
+  "respx>=0.22,<1",
+  "ruff>=0.9,<1",
+  "tiktoken>=0.9,<1",
+  "types-pyyaml>=6.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["packages/tovara_core"]
+
+[tool.uv.sources]
+tovara-core = { workspace = true }
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests", "evals"]
+pythonpath = [".", "packages"]
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["packages", "services", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "C4", "C90", "SIM", "FIX"]
+
+[tool.pyright]
+pythonVersion = "3.12"
+typeCheckingMode = "strict"
+include = ["packages", "services", "tests", "evals", "scripts"]
+extraPaths = ["packages", "tests"]
+venvPath = "."
+venv = ".venv"

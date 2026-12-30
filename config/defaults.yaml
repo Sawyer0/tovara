@@ -1,0 +1,26 @@
+# Tovara domain thresholds, rate limits, timeouts, and API versions.
+# Runtime overrides live in packages/tovara_core/settings.py only.
+app_env: local
+data_dir: ./data
+gateway_base_url: http://sprite.internal/v1/gateway
+sprite_task_socket_path: /.sprite/api.sock
+shopify_api_version: "2026-10"
+meta_graph_api_version: "v22.0"
+dm_debounce_ms: 3000
+max_debounce_ms: 12000
+agent_reply_sla_seconds: 180
+failover_alert_cooldown_seconds: 1800
+monthly_reply_cap_default: 25
+min_alert_leak_cents: 50000
+bad_fit_min_units: 20
+bad_fit_multiplier: 1.5
+post_drop_age_days: 30
+scan_stall_days: 5
+promised_ship_days_default: 5
+two_way_ship_cost_cents_default: 1200
+attribution_window_hours: 72
+meta_comment_hourly_cap: 700
+meta_read_rps: 1.8
+shopify_cost_floor_ratio: 0.2
+bootstrap_token: null
+connector_ids: {}
