@@ -12,6 +12,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from services.mcp_api.auth import verify_bearer_authorization
+from services.mcp_api.connect_routes import router as connect_router
 from services.mcp_api.mcp_server import create_mcp_server
 from services.mcp_api.webhook_routes import router as webhook_router
 from tovara_core.clock import Clock, UtcClock
@@ -106,5 +107,6 @@ def create_sprite_app(
         return await call_next(request)
 
     app.include_router(webhook_router)
+    app.include_router(connect_router)
     app.mount("/", mcp_http_app)
     return app
