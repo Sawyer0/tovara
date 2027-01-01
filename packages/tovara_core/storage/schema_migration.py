@@ -18,3 +18,10 @@ def migrate_store_config_schema(conn: sqlite3.Connection) -> None:
             "WHERE admin_session_secret_hash IS NOT NULL "
             "AND TRIM(admin_session_secret_hash) <> ''"
         )
+
+
+def migrate_shopify_orders_schema(conn: sqlite3.Connection) -> None:
+    """Add the non-PII Shopify customer external ID to legacy order tables."""
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(shopify_orders)")}
+    if "customer_external_id" not in columns:
+        conn.execute("ALTER TABLE shopify_orders ADD COLUMN customer_external_id TEXT")

@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 DEFAULT_SPRITE_HTTP_PORT = 8080
 REQUIRED_PROVIDERS = ("shopify", "meta", "slack", "stripe", "resend", "llm")
+OPTIONAL_PROVIDERS = ("gorgias", "klaviyo", "loop_returns", "redo")
 _SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$")
 _SPRITE_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$")
 _CONNECTOR_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
@@ -135,7 +136,7 @@ def _normalize_connector_ids(connector_ids: object) -> dict[str, str]:
         if not isinstance(raw_provider, str) or not isinstance(raw_value, str):
             raise ProvisioningValidationError("connector ids must map string providers to ids")
         provider = raw_provider.strip().lower()
-        if provider not in REQUIRED_PROVIDERS:
+        if provider not in REQUIRED_PROVIDERS + OPTIONAL_PROVIDERS:
             raise ProvisioningValidationError(f"unsupported connector provider: {raw_provider!r}")
         if provider in normalized:
             raise ProvisioningValidationError(f"duplicate connector provider: {provider!r}")
@@ -151,7 +152,7 @@ def _normalize_connector_ids(connector_ids: object) -> dict[str, str]:
         raise ProvisioningValidationError(
             f"missing connector ids for providers: {', '.join(missing)}"
         )
-    return {provider: normalized[provider] for provider in REQUIRED_PROVIDERS}
+    return normalized
 
 
 def _validate_base_url(base_url: str) -> str:

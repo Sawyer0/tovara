@@ -6,6 +6,7 @@ import sqlite3
 from typing import Any
 
 from tovara_core.clock import Clock
+from tovara_core.events.klaviyo_sync import enqueue_klaviyo_xray_jobs
 from tovara_core.settings import TovaraSettings
 from tovara_core.xray import run_all_xray_checks
 
@@ -22,6 +23,7 @@ def evaluate_weekly_xray(
         clock,
         trigger_kind="scheduled_cron",
     )
+    enqueue_klaviyo_xray_jobs(conn, settings, clock, envelopes)
     alerts: list[dict[str, Any]] = []
     for envelope in envelopes:
         leak_cents = envelope.estimated_leak_cents

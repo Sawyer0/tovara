@@ -8,6 +8,7 @@ from typing import Any
 from tovara_core.clock import Clock
 from tovara_core.settings import TovaraSettings
 from tovara_core.storage import (
+    ReturnReasonRepository,
     ShopifyOrderItemRecord,
     ShopifyRepository,
 )
@@ -106,6 +107,12 @@ def evaluate_bad_fit_skus(
     refunded_units, refund_amount = _attribute_refunds(
         shopify, fulfilled_order_ids, item_by_id, order_items
     )
+    reason_counts: dict[str, dict[str, int]] = {}
+    for reason in ReturnReasonRepository(conn).list_return_reasons():
+        if reason.product_id is None:
+            continue
+        counts = reason_counts.setdefault(reason.product_id, {})
+        counts[reason.fit_category] = counts.get(reason.fit_category, 0) + reason.quantity
     total_fulfilled = sum(fulfilled_units.values())
     total_refunded = sum(refunded_units.values())
     baseline_rate = total_refunded / total_fulfilled if total_fulfilled > 0 else 0.0
@@ -121,6 +128,12 @@ def evaluate_bad_fit_skus(
         qualifies = not below_floor and baseline_rate > 0 and unit_rate >= threshold - 1e-12
         amount = refund_amount.get(product_id, 0)
         gross = gross_value.get(product_id, 0)
+        fit_breakdown = reason_counts.get(product_id, {})
+        dominant_reason = (
+            min(fit_breakdown, key=lambda category: (-fit_breakdown[category], category))
+            if fit_breakdown
+            else None
+        )
         evidence.append(
             {
                 "product_id": product_id,
@@ -132,6 +145,9 @@ def evaluate_bad_fit_skus(
                 "gross_item_value_cents": gross,
                 "below_floor": below_floor,
                 "qualifies": qualifies,
+                "fit_reason_breakdown": fit_breakdown,
+                "dominant_fit_reason": dominant_reason,
+                "structured_returns_count": sum(fit_breakdown.values()),
             }
         )
         if qualifies:
@@ -149,10 +165,13 @@ def evaluate_bad_fit_skus(
             headline="No SKU clears the bad-fit sample floor and store refund baseline",
             evidence=evidence,
         )
+    has_structured_reasons = any(
+        entry["qualifies"] and entry["structured_returns_count"] > 0 for entry in evidence
+    )
     return ProvenanceEnvelope(
         check_id=CHECK_ID,
         confidence="verified",
-        data_basis_flags=[],
+        data_basis_flags=["structured_return_reasons"] if has_structured_reasons else [],
         sample_size=total_fulfilled,
         sample_floor=settings.bad_fit_min_units,
         estimated_leak_cents=qualifying_loss,

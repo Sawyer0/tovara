@@ -73,6 +73,25 @@ def test_configured_connectors_recognizes_structured_and_legacy_stripe_bindings(
         conn.close()
 
 
+def test_configured_connectors_exposes_optional_phase_six_bindings(tmp_path: Path) -> None:
+    settings = TovaraSettings(
+        data_dir=tmp_path,
+        connector_bindings={
+            "gorgias": ConnectorBinding(provider="custom_api", connection_id="conn_gorgias")
+        },
+    )
+    conn = open_sqlite(tmp_path / "optional-connectors.sqlite")
+    initialize_schema(conn, ManualClock(), settings=settings)
+    try:
+        configured = configured_connectors(settings, StoreConfigRepository(conn).get())
+        assert configured["gorgias"] is True
+        assert configured["klaviyo"] is False
+        assert configured["loop_returns"] is False
+        assert configured["redo"] is False
+    finally:
+        conn.close()
+
+
 @dataclass
 class AppEnv:
     app: FastAPI
@@ -898,6 +917,10 @@ async def test_status_returns_public_fields_without_secrets(tmp_path: Path) -> N
                     "stripe": True,
                     "resend": True,
                     "llm": True,
+                    "gorgias": False,
+                    "klaviyo": False,
+                    "loop_returns": False,
+                    "redo": False,
                 },
             }
             assert _BOOTSTRAP_TOKEN not in response.text
@@ -905,5 +928,32 @@ async def test_status_returns_public_fields_without_secrets(tmp_path: Path) -> N
             for connector_id in _CONNECTOR_IDS.values():
                 assert connector_id not in response.text
             assert "conn_llm_store" not in response.text
+    finally:
+        await _close_app(env.app)
+
+
+async def test_status_reports_configured_optional_phase6_connectors(tmp_path: Path) -> None:
+    env = _make_app(tmp_path, lambda request: httpx.Response(500))
+    conn = _conn(env.app)
+    StoreConfigRepository(conn).update_fields(
+        {
+            "connector_ids_json": (
+                '{"gorgias": {"provider": "custom_api", "connection_id": "conn_g"}, '
+                '"klaviyo": "conn_k"}'
+            )
+        },
+        env.clock,
+    )
+    try:
+        async with _client(env.app) as client:
+            response = await client.get("/status")
+            assert response.status_code == 200
+            connectors = cast(dict[str, bool], response.json()["connectors"])
+            assert connectors["gorgias"] is True
+            assert connectors["klaviyo"] is True
+            assert connectors["loop_returns"] is False
+            assert connectors["redo"] is False
+            assert "conn_g" not in response.text
+            assert "conn_k" not in response.text
     finally:
         await _close_app(env.app)

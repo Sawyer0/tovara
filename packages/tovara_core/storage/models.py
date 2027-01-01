@@ -15,6 +15,7 @@ OutboxJobKind = Literal[
     "stripe_fetch_verify",
     "turnkey_dispatch",
     "weekly_xray",
+    "klaviyo_sync",
 ]
 InquiryStatus = Literal[
     "debouncing",
@@ -85,6 +86,7 @@ class ShopifyOrderRecord(_Record):
     order_id: str
     order_name: str | None
     customer_hash: str | None
+    customer_external_id: str | None = None
     financial_status: str | None
     fulfillment_status: str | None
     total_cents: int
@@ -123,6 +125,26 @@ class ShopifyRefundRecord(_Record):
     refund_amount_cents: int
     reason_code: str | None
     created_at_utc: str
+
+
+class ReturnReasonRecord(_Record):
+    return_reason_id: str
+    source_provider: Literal["loop_returns", "redo"]
+    external_return_id: str
+    order_id: str | None
+    order_name: str | None
+    product_id: str | None
+    variant_id: str | None
+    line_item_id: str | None
+    sku: str | None
+    raw_reason: str
+    fit_category: Literal[
+        "too_small", "too_large", "poor_fit", "bracketing", "quality_defect", "style_other"
+    ]
+    outcome: Literal["refund", "exchange", "store_credit", "unknown"]
+    quantity: int
+    created_at_utc: str
+    synced_at_utc: str
 
 
 class SkuSizeTableRecord(_Record):

@@ -12,40 +12,9 @@ import httpx
 
 from tovara_core.clock import Clock, UtcClock
 from tovara_core.gateway.errors import GatewayTransportError
+from tovara_core.gateway.http_guards import parse_retry_after, sanitize_headers
 from tovara_core.gateway.pacers import SleepFn
 from tovara_core.settings import ConnectorBinding, TovaraSettings
-
-_FORBIDDEN_AUTH_HEADERS = frozenset(
-    {
-        "authorization",
-        "proxy-authorization",
-        "x-shopify-access-token",
-        "x-api-key",
-        "cookie",
-    }
-)
-
-
-def _sanitize_headers(headers: dict[str, str] | None) -> dict[str, str]:
-    if headers is None:
-        return {}
-    return {
-        name: value
-        for name, value in headers.items()
-        if name.lower() not in _FORBIDDEN_AUTH_HEADERS
-    }
-
-
-def _parse_retry_after(raw_header: str | None) -> float | None:
-    if raw_header is None:
-        return None
-    try:
-        seconds = float(raw_header.strip())
-    except ValueError:
-        return None
-    if not math.isfinite(seconds) or seconds < 0:
-        return None
-    return seconds
 
 
 class SpritesGatewayClient:
@@ -143,6 +112,14 @@ class SpritesGatewayClient:
             raise ValueError(f"Missing connector binding for service {normalized_service!r}")
         return binding.provider.strip(), binding.connection_id.strip()
 
+    def has_binding(self, service: str) -> bool:
+        """Return whether a logical service resolves to a configured binding."""
+        try:
+            self.resolve_binding(service)
+        except ValueError:
+            return False
+        return True
+
     def _build_url(self, provider: str, path: str) -> str:
         normalized_provider = provider.strip().strip("/")
         gateway_provider, connection_id = self.resolve_binding(normalized_provider)
@@ -184,7 +161,7 @@ class SpritesGatewayClient:
 
         status = response.status_code
         if status == 429:
-            retry_after = _parse_retry_after(response.headers.get("retry-after"))
+            retry_after = parse_retry_after(response.headers.get("retry-after"))
             message = "Gateway rate limit exceeded"
             return None, GatewayTransportError("rate_limited", status, message), retry_after
         if status >= 500:
@@ -193,6 +170,8 @@ class SpritesGatewayClient:
         if status < 200 or status >= 300:
             message = f"Gateway returned status {status}"
             return None, GatewayTransportError("client_4xx", status, message), None
+        if status == 204 or (status == 202 and not response.content.strip()):
+            return {}, None, None
         try:
             parsed = response.json()
         except ValueError:
@@ -217,7 +196,7 @@ class SpritesGatewayClient:
     ) -> dict[str, Any]:
         """Send a request through the gateway and return the parsed JSON object."""
         url = self._build_url(provider, path)
-        clean_headers = _sanitize_headers(headers)
+        clean_headers = sanitize_headers(headers)
         normalized_method = method.upper()
         last_error: GatewayTransportError | None = None
         for attempt_index in range(self._max_attempts):

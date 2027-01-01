@@ -157,6 +157,20 @@ async def test_request_resolves_override_connector_ids_and_rejects_missing(
     await client.aclose()
 
 
+def test_has_binding_reports_configured_and_missing_services() -> None:
+    client = SpritesGatewayClient(TovaraSettings(connector_ids={"gorgias": "conn_gorgias"}))
+    assert client.has_binding("gorgias") is True
+    assert client.has_binding("klaviyo") is False
+
+
+def test_settings_connector_binding_check_supports_override_ids() -> None:
+    from tovara_core.settings_connectors import has_connector_binding
+
+    settings = TovaraSettings()
+    assert has_connector_binding(settings, "gorgias") is False
+    assert has_connector_binding(settings, "gorgias", {"gorgias": "conn_gorgias"}) is True
+
+
 async def test_structured_custom_api_bindings_route_stripe_and_meta_independently(
     tmp_path: Path,
 ) -> None:

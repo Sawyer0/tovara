@@ -13,6 +13,7 @@ from tovara_core.storage.models import (
     McpEventSubscriptionRecord,
     OutboxJobKind,
     OutboxJobRecord,
+    ReturnReasonRecord,
     ShopifyFulfillmentRecord,
     ShopifyOrderItemRecord,
     ShopifyOrderRecord,
@@ -23,6 +24,7 @@ from tovara_core.storage.models import (
     StoreConfigRecord,
     XrayRunRecord,
 )
+from tovara_core.storage.returns_repo import ReturnReasonRepository
 from tovara_core.storage.schema import TABLE_NAMES, initialize_schema
 from tovara_core.storage.shopify_repo import ShopifyRepository
 from tovara_core.storage.sizing_inquiry_repo import (
@@ -46,6 +48,8 @@ __all__ = [
     "McpEventSubscriptionRecord",
     "OutboxJobKind",
     "OutboxJobRecord",
+    "ReturnReasonRecord",
+    "ReturnReasonRepository",
     "ShopifyFulfillmentRecord",
     "ShopifyOrderItemRecord",
     "ShopifyOrderRecord",

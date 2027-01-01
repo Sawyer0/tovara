@@ -17,9 +17,11 @@ from tovara_core.facade_dispatch import (
     load_inquiry_and_store,
     reply_payload,
 )
+from tovara_core.facade_gorgias import guard_gorgias_takeover
 from tovara_core.facade_notify import notify_escalation
 from tovara_core.gateway import (
     GatewayTransportError,
+    GorgiasGatewayAdapter,
     MetaGatewayAdapter,
     ResendGatewayAdapter,
     SlackGatewayAdapter,
@@ -39,8 +41,18 @@ async def send_sizing_reply(
     variant_id: str,
     cited_measurements_cm: Mapping[str, float],
     reply_text: str,
+    gorgias_adapter: GorgiasGatewayAdapter | None = None,
 ) -> dict[str, Any]:
     """Claim a policy-gated reply, send once via Meta, and finalize its state."""
+    if gorgias_adapter is not None:
+        await guard_gorgias_takeover(
+            conn,
+            settings,
+            clock,
+            gorgias_adapter,
+            inquiry_id=inquiry_id,
+            idempotency_key=idempotency_key,
+        )
     plan = await asyncio.to_thread(
         claim_reply,
         conn,
@@ -104,6 +116,7 @@ async def escalate_inquiry_with_alerts(
     inquiry_id: str,
     reason: str,
     summary: str,
+    gorgias_adapter: GorgiasGatewayAdapter | None = None,
 ) -> dict[str, Any]:
     """Persist escalation and attempt founder Slack/email notifications."""
     updated, store = await asyncio.to_thread(
@@ -117,12 +130,28 @@ async def escalate_inquiry_with_alerts(
         reason=reason,
         summary=summary,
     )
+    gorgias_sent = False
+    gorgias_ticket_id: str | None = None
+    if gorgias_adapter is not None and gorgias_adapter.is_configured():
+        try:
+            ticket = await gorgias_adapter.create_escalation_ticket(
+                inquiry=updated,
+                reason=reason,
+                summary=summary,
+                shop_domain=store.shop_domain,
+            )
+            gorgias_ticket_id = ticket["ticket_id"]
+            gorgias_sent = True
+        except Exception as error:
+            errors.append(f"gorgias:{type(error).__name__}")
     result: dict[str, Any] = {
         "inquiry": updated.model_dump(),
         "reason": reason,
         "summary": summary,
         "slack_sent": slack_sent,
         "email_sent": email_sent,
+        "gorgias_sent": gorgias_sent,
+        "gorgias_ticket_id": gorgias_ticket_id,
     }
     if errors:
         result["notification_errors"] = errors

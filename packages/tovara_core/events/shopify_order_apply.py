@@ -46,6 +46,17 @@ def _customer_hash(order_obj: Mapping[str, Any]) -> str | None:
     return hashlib.sha256(customer_id.encode("utf-8")).hexdigest()
 
 
+def _customer_external_id(order_obj: Mapping[str, Any]) -> str | None:
+    customer = as_mapping(order_obj.get("customer"))
+    if customer is None:
+        return None
+    raw_id = optional_str(customer.get("id"))
+    if raw_id is None:
+        return None
+    candidate = raw_id.rsplit("/", 1)[-1]
+    return candidate if candidate.isdigit() else None
+
+
 def _upsert_order_items(
     shopify: ShopifyRepository, order_id: str, order_obj: Mapping[str, Any]
 ) -> None:
@@ -108,6 +119,7 @@ def apply_shopify_order(
         order_id=order_id,
         order_name=optional_str(order_obj.get("name")),
         customer_hash=_customer_hash(order_obj),
+        customer_external_id=_customer_external_id(order_obj),
         financial_status=lower_str(
             order_obj.get("displayFinancialStatus", order_obj.get("financial_status"))
         ),

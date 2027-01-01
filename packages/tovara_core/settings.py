@@ -36,6 +36,7 @@ _INT_FIELDS = frozenset(
         "two_way_ship_cost_cents_default",
         "attribution_window_hours",
         "meta_comment_hourly_cap",
+        "returns_sync_page_limit",
     }
 )
 _FLOAT_FIELDS = frozenset(
@@ -43,6 +44,7 @@ _FLOAT_FIELDS = frozenset(
         "bad_fit_multiplier",
         "meta_read_rps",
         "shopify_cost_floor_ratio",
+        "gorgias_takeover_timeout_seconds",
     }
 )
 
@@ -77,6 +79,10 @@ class TovaraSettings(BaseModel):
     sprite_task_socket_path: Path = Path("/.sprite/api.sock")
     shopify_api_version: str = "2026-10"
     meta_graph_api_version: str = "v22.0"
+    klaviyo_api_revision: str = "2024-10-15"
+    klaviyo_fake_vip_list_id: str | None = None
+    gorgias_takeover_timeout_seconds: float = Field(default=5.0, gt=0)
+    returns_sync_page_limit: int = Field(default=10, ge=1)
     dm_debounce_ms: int = Field(default=3000, gt=0)
     max_debounce_ms: int = Field(default=12000, gt=0)
     agent_reply_sla_seconds: int = Field(default=180, gt=0)
@@ -115,6 +121,9 @@ class TovaraSettings(BaseModel):
     def _validate_debounce_bounds(self) -> Self:
         if self.max_debounce_ms < self.dm_debounce_ms:
             raise ValueError("max_debounce_ms must be >= dm_debounce_ms")
+        if self.klaviyo_fake_vip_list_id is not None:
+            cleaned = self.klaviyo_fake_vip_list_id.strip()
+            self.klaviyo_fake_vip_list_id = cleaned or None
         return self
 
 
@@ -167,6 +176,8 @@ def _parse_env_value(field_name: str, raw_value: str) -> Any:
         return _parse_json_string_mapping(raw_value, "STRIPE_PRICE_IDS", "plan names to price IDs")
     if field_name == "bootstrap_token":
         return raw_value or None
+    if field_name == "klaviyo_fake_vip_list_id":
+        return raw_value.strip() or None
     if field_name in _INT_FIELDS:
         try:
             return int(raw_value)

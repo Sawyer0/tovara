@@ -191,6 +191,21 @@ def test_empty_flat_connector_ids_load_without_empty_bindings(
     assert settings.connector_bindings == {}
 
 
+def test_phase_six_settings_defaults_and_overrides() -> None:
+    settings = TovaraSettings()
+    assert settings.klaviyo_api_revision == "2024-10-15"
+    assert settings.klaviyo_fake_vip_list_id is None
+    assert settings.gorgias_takeover_timeout_seconds == 5.0
+    assert settings.returns_sync_page_limit == 10
+    configured = TovaraSettings(
+        klaviyo_api_revision="2025-01-01",
+        klaviyo_fake_vip_list_id="list_1",
+        gorgias_takeover_timeout_seconds=3.0,
+        returns_sync_page_limit=4,
+    )
+    assert configured.klaviyo_fake_vip_list_id == "list_1"
+
+
 def test_connector_bindings_environment_json_is_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
     _clear_tovara_environment(monkeypatch)
     monkeypatch.setenv(

@@ -177,6 +177,8 @@ class TurnkeyDecider:
                 reply_text=decision.reply_text,
             )
         except PolicyRejectionError as error:
+            if error.code == "HUMAN_AGENT_TAKEOVER":
+                return "terminal", None, "gorgias_human_takeover", ""
             summary = f"Policy gate rejected the reply: {error.code} ({error.message})."
             kind = "retry" if error.code in RECOVERABLE_REJECTION_CODES else "failed"
             return kind, None, f"policy_rejected:{error.code}", summary

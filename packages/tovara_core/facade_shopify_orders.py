@@ -47,6 +47,17 @@ def _customer_hash(order: dict[str, Any]) -> str | None:
     return hashlib.sha256(customer_id.encode("utf-8")).hexdigest()
 
 
+def _customer_external_id(order: dict[str, Any]) -> str | None:
+    customer = as_mapping(order.get("customer"))
+    if customer is None:
+        return None
+    raw_id = identifier_or_none(customer.get("id"))
+    if raw_id is None:
+        return None
+    candidate = raw_id.rsplit("/", 1)[-1]
+    return candidate if candidate.isdigit() else None
+
+
 def _order_total_cents(order: dict[str, Any]) -> int:
     raw_total = order.get("total_cents")
     if isinstance(raw_total, int) and not isinstance(raw_total, bool):
@@ -123,6 +134,7 @@ def parse_order_node(
         order_id=order_id,
         order_name=text_or_none(node.get("name")) or text_or_none(node.get("order_name")),
         customer_hash=_customer_hash(node),
+        customer_external_id=_customer_external_id(node),
         financial_status=(
             status.lower()
             if (
