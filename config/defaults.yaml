@@ -10,6 +10,7 @@ klaviyo_api_revision: "2024-10-15"
 klaviyo_fake_vip_list_id: null
 gorgias_takeover_timeout_seconds: 5.0
 returns_sync_page_limit: 10
+redo_store_id: null
 dm_debounce_ms: 3000
 max_debounce_ms: 12000
 agent_reply_sla_seconds: 180

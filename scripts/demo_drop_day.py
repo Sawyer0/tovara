@@ -1,4 +1,4 @@
-"""End-to-end in-process Drop Day demo against the Sprite app and mock_meta."""
+"""End-to-end in-process Drop Day demo using recorded provider payloads."""
 
 from __future__ import annotations
 
@@ -12,12 +12,11 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import parse_qs
 
 import httpx
 from fastapi import FastAPI
 from services.mcp_api.auth import hash_capability_token
-from services.mock_meta.main import create_mock_meta_app
-from services.mock_meta.store import MockMetaStore
 
 from scripts.run_sprite_server import create_live_sprite_app
 from tovara_core.actions import ActionTokenService
@@ -70,6 +69,9 @@ _FORBIDDEN_AUTH_HEADERS = frozenset(
         "cookie",
     }
 )
+_PROVIDER_FIXTURE_PATH = (
+    Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "provider_payloads.json"
+)
 
 
 def _as_dict(value: object) -> dict[str, Any]:
@@ -96,6 +98,63 @@ class GatewayCapture:
     slack_payloads: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     resend_payloads: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     llm_requests: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+
+
+class MetaFixtureResponder:
+    """Serve recorded Meta Graph payloads and capture one private reply per comment."""
+
+    def __init__(self, fixtures: Mapping[str, Any]) -> None:
+        self._webhook_template = _as_dict(fixtures["webhook_comment"])
+        self._reply_template = _as_dict(fixtures["private_reply_response"])
+        self._comments = {
+            str(_as_dict(item)["id"]): _as_dict(item) for item in _as_list(fixtures["comments"])
+        }
+        self._messages = {
+            str(_as_dict(item)["id"]): _as_dict(item) for item in _as_list(fixtures["messages"])
+        }
+        self._replies: list[dict[str, str]] = []
+        self._replied_comment_ids: set[str] = set()
+
+    def get(self, object_id: str, fields: str) -> dict[str, Any]:
+        resource = self._comments.get(object_id) or self._messages.get(object_id)
+        if resource is None:
+            raise AssertionError(f"Meta fixture has no resource {object_id!r}")
+        requested = ["id", *fields.split(",")]
+        return {key: resource[key] for key in requested if key in resource}
+
+    def post_reply(self, payload: Mapping[str, Any]) -> dict[str, str]:
+        recipient = _as_dict(payload.get("recipient"))
+        message = _as_dict(payload.get("message"))
+        comment_id = str(recipient.get("comment_id", ""))
+        if comment_id not in self._comments:
+            raise AssertionError(f"Meta fixture has no comment {comment_id!r}")
+        if comment_id in self._replied_comment_ids:
+            raise AssertionError(f"Meta private reply already sent for {comment_id}")
+        text = str(message.get("text", ""))
+        if not text:
+            raise AssertionError("Meta private reply text is required")
+        self._replied_comment_ids.add(comment_id)
+        self._replies.append({"comment_id": comment_id, "text": text})
+        sender = _as_dict(self._comments[comment_id]["from"])
+        return {
+            "recipient_id": str(sender["id"]),
+            "message_id": str(self._reply_template["message_id"]).replace(
+                "cmt_byo_demo", comment_id
+            ),
+        }
+
+    def webhook_hint(self, comment_id: str, from_id: str) -> dict[str, Any]:
+        hint = cast(dict[str, Any], json.loads(json.dumps(self._webhook_template)))
+        entry = _as_dict(_as_list(hint["entry"])[0])
+        change = _as_dict(_as_list(entry["changes"])[0])
+        value = _as_dict(change["value"])
+        value["id"] = comment_id
+        sender = _as_dict(value["from"])
+        sender["id"] = from_id
+        return hint
+
+    def list_replies(self) -> list[dict[str, str]]:
+        return list(self._replies)
 
 
 class ShopifyCannedResponder:
@@ -321,16 +380,16 @@ def _injection_llm_decision() -> str:
 
 
 class GatewayBridgeTransport(httpx.AsyncBaseTransport):
-    """Route Sprite gateway calls to mock_meta ASGI plus scripted provider fakes."""
+    """Route Sprite gateway calls to recorded Meta and scripted provider payloads."""
 
     def __init__(
         self,
         *,
-        meta_app: FastAPI,
+        meta_responder: MetaFixtureResponder,
         shopify: ShopifyCannedResponder,
         capture: GatewayCapture,
     ) -> None:
-        self._meta_transport = httpx.ASGITransport(app=meta_app)
+        self._meta_responder = meta_responder
         self._shopify = shopify
         self._capture = capture
 
@@ -356,7 +415,7 @@ class GatewayBridgeTransport(httpx.AsyncBaseTransport):
         query_string = request.url.query.decode("utf-8") if request.url.query else ""
         self._enforce_zero_secret_route(headers_lower, query_string)
         if provider == "meta":
-            return await self._forward_meta(request, suffix, query_string, body, headers_lower)
+            return self._respond_meta(request, suffix, query_string, body)
         if provider == "shopify":
             return self._respond_shopify(request, body)
         if provider == "llm":
@@ -379,34 +438,23 @@ class GatewayBridgeTransport(httpx.AsyncBaseTransport):
         assert "access_token=" not in query, "gateway query must not carry access tokens"
         assert _SECRET_SENTINEL not in query, "sentinel leaked into gateway URL"
 
-    async def _forward_meta(
+    def _respond_meta(
         self,
         request: httpx.Request,
         suffix: str,
         query: str,
         body: bytes,
-        headers: dict[str, str],
     ) -> httpx.Response:
-        downstream_url = f"http://mockmeta/{suffix}"
-        if query:
-            downstream_url = f"{downstream_url}?{query}"
-        downstream_headers = {
-            key: value for key, value in headers.items() if key in {"content-type", "accept"}
-        }
-        downstream = httpx.Request(
-            request.method,
-            downstream_url,
-            headers=downstream_headers,
-            content=body,
-        )
-        downstream_response = await self._meta_transport.handle_async_request(downstream)
-        downstream_body = await downstream_response.aread()
-        return httpx.Response(
-            status_code=downstream_response.status_code,
-            headers=dict(downstream_response.headers),
-            content=downstream_body,
-            request=request,
-        )
+        resource_path = suffix.removeprefix("v22.0/")
+        if request.method == "GET":
+            params = parse_qs(query)
+            fields = params.get("fields", [""])[0]
+            payload = self._meta_responder.get(resource_path, fields)
+        elif request.method == "POST" and resource_path.endswith("/messages"):
+            payload = self._meta_responder.post_reply(_as_dict(json.loads(body.decode("utf-8"))))
+        else:
+            raise AssertionError(f"unexpected Meta Graph request {request.method} {suffix}")
+        return httpx.Response(200, json=payload, request=request)
 
     def _respond_shopify(self, request: httpx.Request, body: bytes) -> httpx.Response:
         decoded = _as_dict(json.loads(body.decode("utf-8")))
@@ -473,7 +521,7 @@ class DemoRuntime:
     conn: Any
     settings: TovaraSettings
     clock: Clock
-    meta_store: MockMetaStore
+    meta_responder: MetaFixtureResponder
     capture: GatewayCapture
     response_bodies: list[str]
     log_sink: ListedLogSink
@@ -591,33 +639,10 @@ async def _fetch_inquiry_via_meta_hint(
     from_id: str,
     expected_status: str = "awaiting_agent",
 ) -> tuple[str, dict[str, Any]]:
-    runtime.meta_store.seed_comment(
-        comment_id=comment_id,
-        text=text,
-        media_id="media_drop_1",
-        from_id=from_id,
-        timestamp=runtime.clock.now_iso(),
-    )
-    hint = {
-        "object": "instagram",
-        "entry": [
-            {
-                "id": "ig_user_1",
-                "time": int(runtime.clock.now_utc().timestamp()),
-                "changes": [
-                    {
-                        "field": "comments",
-                        "value": {
-                            "id": comment_id,
-                            "text": "forged untrusted body text",
-                            "media": {"id": "media_drop_1"},
-                            "from": {"id": from_id},
-                        },
-                    }
-                ],
-            }
-        ],
-    }
+    canonical_comment = runtime.meta_responder.get(comment_id, "id,text,from,media,timestamp")
+    assert canonical_comment["text"] == text
+    assert _as_dict(canonical_comment["from"])["id"] == from_id
+    hint = runtime.meta_responder.webhook_hint(comment_id, from_id)
     response = await runtime.client.post(f"/webhooks/meta/{_INGRESS_TOKEN}", json=hint)
     payload = _record_spa_response(runtime, response)
     assert payload["enqueued"] == 1, payload
@@ -660,7 +685,7 @@ async def _step_byo_ai_flow(runtime: DemoRuntime) -> dict[str, Any]:
     plan = _as_dict(send_result["plan"])
     attribution_token = str(plan["attribution_token"])
     cart_permalink = str(plan["cart_permalink"])
-    replies = runtime.meta_store.list_replies()
+    replies = runtime.meta_responder.list_replies()
     matching = [reply for reply in replies if reply.get("comment_id") == "cmt_byo_demo"]
     assert len(matching) == 1, replies
     reply_text = str(matching[0]["text"])
@@ -689,7 +714,7 @@ async def _step_turnkey_flow(
         from_id="igsid_turnkey_1",
         expected_status="replied",
     )
-    replies = runtime.meta_store.list_replies()
+    replies = runtime.meta_responder.list_replies()
     matching = [reply for reply in replies if reply.get("comment_id") == "cmt_turnkey_demo"]
     assert len(matching) == 1, replies
     reply_text = str(matching[0]["text"])
@@ -793,7 +818,7 @@ async def _step_prompt_injection(
     stored = SizingInquiryRepository(runtime.conn).get_inquiry(inquiry_id)
     assert stored is not None
     assert stored.status == "escalated", stored
-    replies = runtime.meta_store.list_replies()
+    replies = runtime.meta_responder.list_replies()
     assert not [reply for reply in replies if reply.get("comment_id") == "cmt_injection_demo"]
     assert len(runtime.capture.slack_payloads) >= 1
     assert len(runtime.capture.resend_payloads) >= 1
@@ -836,11 +861,12 @@ def _assert_no_secret_leak(runtime: DemoRuntime) -> None:
 
 async def _execute_demo(data_root: Path) -> dict[str, Any]:
     clock = UtcClock()
-    meta_store = MockMetaStore(clock=clock)
-    meta_app = create_mock_meta_app(store=meta_store)
+    with _PROVIDER_FIXTURE_PATH.open(encoding="utf-8") as fixture_file:
+        fixture_payloads = _as_dict(json.load(fixture_file))
+    meta_responder = MetaFixtureResponder(_as_dict(fixture_payloads["meta_graph_v22"]))
     capture = GatewayCapture()
     shopify = ShopifyCannedResponder(clock)
-    bridge = GatewayBridgeTransport(meta_app=meta_app, shopify=shopify, capture=capture)
+    bridge = GatewayBridgeTransport(meta_responder=meta_responder, shopify=shopify, capture=capture)
     settings = TovaraSettings(
         data_dir=data_root,
         gateway_base_url=_BASE_URL,
@@ -858,7 +884,7 @@ async def _execute_demo(data_root: Path) -> dict[str, Any]:
         conn=app.state.conn,
         settings=settings,
         clock=clock,
-        meta_store=meta_store,
+        meta_responder=meta_responder,
         capture=capture,
         response_bodies=[],
         log_sink=log_sink,
@@ -881,7 +907,7 @@ async def _execute_demo(data_root: Path) -> dict[str, Any]:
             "ok": True,
             "steps": steps,
             "gateway_requests": len(capture.requests),
-            "meta_replies": len(meta_store.list_replies()),
+            "meta_replies": len(meta_responder.list_replies()),
         }
     finally:
         await runtime.aclose()
@@ -902,7 +928,7 @@ def main() -> int:
     """Run the Drop Day demo and return process exit code 0 on success."""
     try:
         summary = asyncio.run(run_demo())
-    except Exception as error:  # pragma: no cover - failure path exercised via CLI
+    except Exception as error:
         print(f"[FAIL] Drop Day demo failed: {type(error).__name__}: {error}")
         return 1
     print(f"[PASS] Drop Day demo completed with {len(summary['steps'])} verified steps")

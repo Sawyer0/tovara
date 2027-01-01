@@ -41,6 +41,12 @@ def extract_next_cursor(payload: dict[str, Any]) -> str | None:
         if isinstance(value, str) and value:
             return value
     pagination = payload.get("pagination")
+    page_info = payload.get("pageInfo")
+    if isinstance(page_info, dict):
+        info = cast(dict[str, Any], page_info)
+        if info.get("hasNextPage") is True:
+            value = info.get("endCursor")
+            return value if isinstance(value, str) and value else None
     if isinstance(pagination, dict):
         pagination_map = cast(dict[str, Any], pagination)
         value = pagination_map.get("next_cursor") or pagination_map.get("nextCursor")
@@ -55,6 +61,9 @@ def extract_has_more(payload: dict[str, Any]) -> bool:
         if isinstance(value, bool):
             return value
     pagination = payload.get("pagination")
+    page_info = payload.get("pageInfo")
+    if isinstance(page_info, dict):
+        return cast(dict[str, Any], page_info).get("hasNextPage") is True
     if isinstance(pagination, dict):
         pagination_map = cast(dict[str, Any], pagination)
         value = pagination_map.get("has_more") or pagination_map.get("hasMore")
@@ -93,14 +102,31 @@ def first_text(mapping: dict[str, Any], *keys: str) -> str | None:
 
 
 def extract_reason_rows(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    return_data = entry.get("return")
+    if isinstance(return_data, dict):
+        nested = {
+            key: val for key, val in cast(dict[str, Any], return_data).items() if val is not None
+        }
+        entry = {**entry, **nested}
     for key in ("line_items", "lineItems", "items", "return_items", "returnItems"):
         value = entry.get(key)
         if isinstance(value, list):
-            return [
-                cast(dict[str, Any], item)
-                for item in cast(list[Any], value)
-                if isinstance(item, dict)
-            ]
+            rows: list[dict[str, Any]] = []
+            for item in cast(list[Any], value):
+                if not isinstance(item, dict):
+                    continue
+                item_map = cast(dict[str, Any], item)
+                reason = item_map.get("reason")
+                if isinstance(reason, dict):
+                    reason_map = cast(dict[str, Any], reason)
+                    reason_label = first_text(reason_map, "label", "name", "description", "text")
+                    merged = dict(item_map)
+                    if reason_label is not None:
+                        merged["return_reason"] = reason_label
+                    rows.append(merged)
+                else:
+                    rows.append(item_map)
+            return rows
     return [entry]
 
 

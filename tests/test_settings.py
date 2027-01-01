@@ -197,13 +197,16 @@ def test_phase_six_settings_defaults_and_overrides() -> None:
     assert settings.klaviyo_fake_vip_list_id is None
     assert settings.gorgias_takeover_timeout_seconds == 5.0
     assert settings.returns_sync_page_limit == 10
+    assert settings.redo_store_id is None
     configured = TovaraSettings(
         klaviyo_api_revision="2025-01-01",
         klaviyo_fake_vip_list_id="list_1",
         gorgias_takeover_timeout_seconds=3.0,
         returns_sync_page_limit=4,
+        redo_store_id=" store_42 ",
     )
     assert configured.klaviyo_fake_vip_list_id == "list_1"
+    assert configured.redo_store_id == "store_42"
 
 
 def test_connector_bindings_environment_json_is_parsed(monkeypatch: pytest.MonkeyPatch) -> None:

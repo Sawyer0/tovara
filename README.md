@@ -93,14 +93,14 @@ Run `uvicorn scripts.run_sprite_server:create_live_sprite_app --factory` to
 compose the live FastAPI app with the paid-tier Turnkey consumer. The underlying
 `services.mcp_api.main.create_sprite_app()` composes the MCP server, webhook
 hint ingress, `/connect`, `/actions/{token}`, `/status`, and outbox runner.
-`services.mock_meta.main.create_mock_meta_app()` provides the Graph API v22.0
-sandbox used behind a real Custom HTTP Connector URL.
-
 Optional Phase 6 connector bindings support Gorgias escalation tickets and
 human-takeover checks, Klaviyo outbox events, and read-only structured return
 reason sync from Loop Returns or Redo. Add `gorgias`, `klaviyo`,
 `loop_returns`, or `redo` Connector IDs to `CONNECTOR_IDS` when those services
 are configured; none are required for the core Sprite provision.
+
+See [Connector Setup](docs/connectors-setup.md) for upstream URLs, Fly
+authentication configuration, access scopes, and live read-only checks.
 
 ## Connect and Action Links
 
@@ -111,13 +111,12 @@ are configured; none are required for the core Sprite provision.
   `HttpOnly; Secure; SameSite=Lax` `__Host-tovara_admin` cookie
   (`tovara_admin_dev` only when `APP_ENV=local`) and renders connector health,
   MCP token rotation, kill switch, allowlisted Stripe upgrade
-  (`paid_high_volume`, `paid_turnkey`), and simulated drop controls.
-- `POST /connect/rotate-mcp-token`, `POST /connect/pause`,
-  `POST /connect/upgrade`, and `POST /connect/trigger-drop` require the admin
+  (`paid_high_volume`, `paid_turnkey`).
+- `POST /connect/rotate-mcp-token`, `POST /connect/pause`, and
+  `POST /connect/upgrade` require the admin
   cookie. `POST /connect/upgrade` derives return URLs strictly from
   `PUBLIC_BASE_URL` and validates the Stripe Checkout URL scheme before
-  rendering. `POST /connect/trigger-drop` seeds a comment through the `meta`
-  Connector sandbox endpoint and enqueues a `meta_fetch_verify` outbox job.
+  rendering.
 - `GET /actions/{token}` is a read-only preview rendered for link unfurlers and
   never mutates state. `POST /actions/{token}` atomically consumes the
   single-use token and executes `approve_size_table`, `pause_outbound`, or
@@ -134,8 +133,7 @@ uv run python -m scripts.demo_drop_day
 ```
 
 The demo runs entirely in-process with no real network calls against
-`create_sprite_app` and `create_mock_meta_app`, bridging the gateway URL to the
-mock Meta ASGI app and scripted Shopify/LLM responses. It verifies Shopify sync
+`create_sprite_app` and recorded provider fixtures. It verifies Shopify sync
 and draft size-table extraction, all four X-Ray checks, `/actions/{token}`
 preview/redeem approval, the BYO-AI SEP-3415 webhook fetch-back and `/cart`
 reply, the Turnkey autopilot reply and `/actions/` notifications, 72-hour refund

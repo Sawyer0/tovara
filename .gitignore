@@ -10,7 +10,8 @@
 .superpowers/
 
 # Documentation, specs & agent instructions
-docs/
+docs/*
+!docs/connectors-setup.md
 openspec/
 AGENTS.md
 **/AGENTS.md
