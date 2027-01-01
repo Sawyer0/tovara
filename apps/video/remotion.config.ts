@@ -5,3 +5,4 @@ Config.setVideoImageFormat("png");
 Config.setStillImageFormat("png");
 Config.setOverwriteOutput(true);
 Config.setColorSpace("bt709");
+Config.setChromiumOpenGlRenderer("angle");
