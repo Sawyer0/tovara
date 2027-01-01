@@ -1,0 +1,39 @@
+name: Refresh Shopify Connector Token
+
+on:
+  schedule:
+    - cron: "0 */20 * * *"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/refresh-shopify-connector.yml"
+      - "scripts/refresh_shopify_connector.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shopify-connector-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: Mint and rotate Shopify Dev Dashboard token
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Refresh and verify Fly Sprites Shopify connector
+        env:
+          SHOPIFY_CLIENT_SECRET: ${{ secrets.SHOPIFY_CLIENT_SECRET }}
+          SPRITES_TOKEN: ${{ secrets.SPRITES_TOKEN }}
+        run: |
+          test -n "$SHOPIFY_CLIENT_SECRET"
+          test -n "$SPRITES_TOKEN"
+          python3 -c 'import json, os; print(json.dumps({"shopify_client_secret": os.environ["SHOPIFY_CLIENT_SECRET"], "sprites_token": os.environ["SPRITES_TOKEN"]}))' \
+            | uv run python -m scripts.refresh_shopify_connector
