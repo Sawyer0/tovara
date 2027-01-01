@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Render all 8 Tovara compositions + 2 silent twins via the pinned Remotion CLI.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -11,19 +10,15 @@ const outDir = path.join(root, "out");
 const silentDir = path.join(outDir, "silent");
 fs.mkdirSync(silentDir, { recursive: true });
 
+const beats = JSON.parse(fs.readFileSync(path.join(root, "src/data/beats.json"), "utf8"));
+const scenarios = Object.keys(beats.scenarios);
+const IDS = scenarios.flatMap((s) => [`${s}-16x9`, `${s}-9x16`]);
+const SILENT = scenarios.flatMap((s) => beats.scenarios[s].silentTwins ?? []);
+
 const args = process.argv.slice(2);
 const flag = (n) => args.includes(`--${n}`);
 const onlyArg = args.find((a) => a.startsWith("--only="));
 const only = onlyArg ? new Set(onlyArg.slice(7).split(",")) : null;
-
-const SCENARIOS = [
-  "DropDayFlagship",
-  "TurnkeySlackAutopilot",
-  "ShortZeroSecretShield",
-  "ShortMarginXray",
-];
-const IDS = SCENARIOS.flatMap((s) => [`${s}-16x9`, `${s}-9x16`]);
-const SILENT = ["DropDayFlagship-16x9", "ShortZeroSecretShield-9x16"];
 
 const remotionBin = path.join(root, "node_modules", ".bin", "remotion");
 const common = [
@@ -33,6 +28,7 @@ const common = [
   "--color-space=bt709",
   "--audio-codec=aac",
   "--audio-bitrate=192k",
+  "--gl=swangle",
   "--concurrency=2",
   "--log=warn",
 ];
