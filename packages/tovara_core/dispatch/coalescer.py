@@ -44,9 +44,13 @@ def _inquiry_event_payload(inquiry: IgInquiryRecord) -> dict[str, object]:
 
 
 def _emit_inquiry_event(conn: sqlite3.Connection, inquiry: IgInquiryRecord, clock: Clock) -> None:
-    EventsOutboxRepository(conn).append_mcp_event(
-        "ig.sizing_inquiry_received", _inquiry_event_payload(inquiry), clock
+    from tovara_core.events.sep3415_store import enqueue_turnkey_dispatch_if_paid
+
+    payload = _inquiry_event_payload(inquiry)
+    record = EventsOutboxRepository(conn).append_mcp_event(
+        "ig.sizing_inquiry_received", payload, clock
     )
+    enqueue_turnkey_dispatch_if_paid(conn, record, clock, payload)
 
 
 def _new_inquiry_id() -> str:

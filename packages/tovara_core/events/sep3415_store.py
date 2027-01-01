@@ -13,11 +13,34 @@ from tovara_core.storage import (
     EventsOutboxRepository,
     McpEventRecord,
     McpEventSubscriptionRecord,
+    StoreConfigRepository,
     immediate_transaction,
 )
 
 _CURSOR_PATTERN = re.compile(r"^cur_(\d+)$")
 _PENDING_BATCH_LIMIT = 200
+_TURNKEY_EVENT_NAMES = frozenset(
+    {"ig.sizing_inquiry_received", "drop.product_detected", "xray.alert_triggered"}
+)
+
+
+def enqueue_turnkey_dispatch_if_paid(
+    conn: sqlite3.Connection,
+    record: McpEventRecord,
+    clock: Clock,
+    payload: Mapping[str, Any],
+) -> None:
+    """Enqueue Turnkey work for paid stores within the caller's transaction."""
+    if (
+        StoreConfigRepository(conn).get().plan_tier == "paid_turnkey"
+        and record.event_name in _TURNKEY_EVENT_NAMES
+    ):
+        EventsOutboxRepository(conn).enqueue_outbox_job(
+            "turnkey_dispatch",
+            {"event_name": record.event_name, "event_payload": dict(payload)},
+            clock,
+            dedupe_key=f"turnkey:{record.event_id}",
+        )
 
 
 def parse_event_cursor(cursor: str) -> int:
@@ -83,6 +106,7 @@ def emit_event_sync(
     with immediate_transaction(conn):
         repo = EventsOutboxRepository(conn)
         record = repo.append_mcp_event(event_name, payload, clock)
+        enqueue_turnkey_dispatch_if_paid(conn, record, clock, payload)
         for subscription in repo.list_active_event_subscriptions(event_name, clock.now_iso()):
             repo.enqueue_outbox_job(
                 "deliver_mcp_webhook",

@@ -13,6 +13,7 @@ OutboxJobKind = Literal[
     "shopify_fetch_verify",
     "meta_fetch_verify",
     "stripe_fetch_verify",
+    "turnkey_dispatch",
     "weekly_xray",
 ]
 InquiryStatus = Literal[

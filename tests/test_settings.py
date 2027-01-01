@@ -83,6 +83,49 @@ def test_load_settings_applies_environment_overrides_and_custom_yaml(
     assert settings.max_debounce_ms == 12000
 
 
+def test_load_settings_parses_per_service_structured_connector_bindings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_tovara_environment(monkeypatch)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv(
+        "CONNECTOR_IDS",
+        json.dumps(
+            {
+                "stripe": {"provider": "custom_api", "connection_id": "c_stripe"},
+                "meta": {"provider": "custom_api", "connection_id": "c_meta"},
+                "shopify": "c_shop",
+            }
+        ),
+    )
+
+    settings = load_settings()
+
+    assert settings.connector_ids == {"shopify": "c_shop"}
+    assert settings.connector_bindings["stripe"].provider == "custom_api"
+    assert settings.connector_bindings["stripe"].connection_id == "c_stripe"
+    assert settings.connector_bindings["meta"].connection_id == "c_meta"
+    assert settings.connector_bindings["shopify"].provider == "shopify"
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"connection_id": "conn_missing_provider"},
+        {"provider": "custom_api", "connection_id": ""},
+    ],
+)
+def test_load_settings_rejects_invalid_structured_connector_bindings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: dict[str, str]
+) -> None:
+    _clear_tovara_environment(monkeypatch)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("CONNECTOR_IDS", json.dumps({"stripe": entry}))
+
+    with pytest.raises(ValueError):
+        load_settings()
+
+
 @pytest.mark.parametrize(
     "raw_value",
     ["not-json", "[]", '"text"', '{"paid_turnkey": 123}', '{"paid_turnkey": null}'],
@@ -133,6 +176,31 @@ def test_settings_rejects_max_debounce_below_dm_debounce() -> None:
 
     settings = TovaraSettings(dm_debounce_ms=5000, max_debounce_ms=5000)
     assert settings.max_debounce_ms == 5000
+
+
+def test_empty_flat_connector_ids_load_without_empty_bindings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_tovara_environment(monkeypatch)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("CONNECTOR_IDS", '{"shopify":"","meta":"","slack":"","stripe":""}')
+
+    settings = load_settings()
+
+    assert settings.connector_ids == {"shopify": "", "meta": "", "slack": "", "stripe": ""}
+    assert settings.connector_bindings == {}
+
+
+def test_connector_bindings_environment_json_is_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_tovara_environment(monkeypatch)
+    monkeypatch.setenv(
+        "CONNECTOR_BINDINGS",
+        '{"stripe":{"provider":" custom_api ","connection_id":" conn_stripe "}}',
+    )
+    settings = load_settings()
+
+    assert settings.connector_bindings["stripe"].provider == "custom_api"
+    assert settings.connector_bindings["stripe"].connection_id == "conn_stripe"
 
 
 def test_validate_public_https_url_accepts_https_and_local_http_only() -> None:

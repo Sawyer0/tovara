@@ -17,6 +17,7 @@ from services.mcp_api.mcp_server import create_mcp_server
 from services.mcp_api.webhook_routes import router as webhook_router
 from tovara_core.clock import Clock, UtcClock
 from tovara_core.events import OutboxRunner, Sep3415EventService
+from tovara_core.events.turnkey_port import TurnkeyEventConsumer
 from tovara_core.facade import McpCoreFacade
 from tovara_core.settings import TovaraSettings, load_settings
 from tovara_core.storage import (
@@ -39,6 +40,7 @@ def create_sprite_app(
     settings: TovaraSettings | None = None,
     clock: Clock | None = None,
     http_transport: httpx.AsyncBaseTransport | None = None,
+    turnkey_consumer_factory: Callable[[McpCoreFacade], TurnkeyEventConsumer] | None = None,
 ) -> FastAPI:
     """Construct the single-Sprite FastAPI app with MCP, webhooks, and outbox."""
     resolved_settings = settings if settings is not None else load_settings()
@@ -46,8 +48,13 @@ def create_sprite_app(
     resolved_settings.data_dir.mkdir(parents=True, exist_ok=True)
     conn = open_sqlite(resolved_settings.data_dir / "tovara.sqlite")
     initialize_schema(conn, resolved_clock, settings=resolved_settings)
+    runner_holder: list[OutboxRunner] = []
     event_service = Sep3415EventService(
-        conn, resolved_settings, resolved_clock, http_transport=http_transport
+        conn,
+        resolved_settings,
+        resolved_clock,
+        http_transport=http_transport,
+        on_event_emitted=lambda: runner_holder[0].notify() if runner_holder else None,
     )
     facade = McpCoreFacade(
         conn,
@@ -56,6 +63,9 @@ def create_sprite_app(
         http_transport=http_transport,
         event_service=event_service,
     )
+    turnkey_consumer = (
+        turnkey_consumer_factory(facade) if turnkey_consumer_factory is not None else None
+    )
     runner = OutboxRunner(
         conn,
         resolved_settings,
@@ -63,7 +73,9 @@ def create_sprite_app(
         http_transport=http_transport,
         event_service=event_service,
         facade=facade,
+        turnkey_consumer=turnkey_consumer,
     )
+    runner_holder.append(runner)
     mcp = create_mcp_server(facade, event_service)
     mcp_http_app = mcp.http_app(path="/mcp", stateless_http=True, json_response=True)
 
@@ -80,6 +92,8 @@ def create_sprite_app(
                 with suppress(asyncio.CancelledError, Exception):
                     await runner_task
                 await runner.aclose()
+                if turnkey_consumer is not None:
+                    await turnkey_consumer.aclose()
                 await facade.aclose()
                 await event_service.aclose()
                 await asyncio.to_thread(conn.close)
@@ -92,6 +106,7 @@ def create_sprite_app(
     app.state.event_service = event_service
     app.state.facade = facade
     app.state.runner = runner
+    app.state.turnkey_consumer = turnkey_consumer
     app.state.mcp = mcp
     app.state.mcp_http_app = mcp_http_app
 

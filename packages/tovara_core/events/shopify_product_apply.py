@@ -10,6 +10,7 @@ from typing import Any
 
 from tovara_core.clock import Clock
 from tovara_core.events.shopify_field_parse import (
+    as_mapping,
     lower_str,
     metafields_to_mapping,
     optional_str,
@@ -70,6 +71,10 @@ def _upsert_product_variants(
         unit_cost_raw = node.get("unitCost")
         if unit_cost_raw is None:
             unit_cost_raw = node.get("unit_cost")
+        if unit_cost_raw is None:
+            inventory_item = as_mapping(node.get("inventoryItem"))
+            if inventory_item is not None:
+                unit_cost_raw = inventory_item.get("unitCost")
         shopify.upsert_variant(
             ShopifyVariantRecord(
                 variant_id=variant_id,

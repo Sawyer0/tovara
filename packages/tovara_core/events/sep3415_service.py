@@ -56,11 +56,13 @@ class Sep3415EventService:
         http_client: httpx.AsyncClient | None = None,
         http_transport: httpx.AsyncBaseTransport | None = None,
         resolver: Callable[..., list[Any]] | None = None,
+        on_event_emitted: Callable[[], None] | None = None,
     ) -> None:
         self._conn = conn
         self._settings = settings
         self._clock = clock
         self._resolver = resolver
+        self._on_event_emitted = on_event_emitted
         self._owns_http_client = http_client is None
         self._http_client = (
             http_client
@@ -208,7 +210,10 @@ class Sep3415EventService:
 
     def emit_event(self, event_name: str, payload: Mapping[str, Any]) -> McpEventRecord:
         """Atomically append one event and enqueue active subscription deliveries."""
-        return emit_event_sync(self._conn, self._clock, event_name, payload)
+        record = emit_event_sync(self._conn, self._clock, event_name, payload)
+        if self._on_event_emitted is not None:
+            self._on_event_emitted()
+        return record
 
 
 def _verification_challenge(response: httpx.Response) -> str:

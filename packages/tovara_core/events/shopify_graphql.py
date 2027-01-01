@@ -16,6 +16,7 @@ query TovaraOrderFetch($id: ID!) {
     cancelledAt
     displayFinancialStatus
     displayFulfillmentStatus
+    customer { id }
     totalPriceSet { shopMoney { amount currencyCode } }
     customAttributes { key value }
     lineItems(first: 100) {
@@ -24,8 +25,18 @@ query TovaraOrderFetch($id: ID!) {
         sku
         quantity
         title
-        variant { id }
+        product { id }
+        variant { id title sku }
         originalUnitPriceSet { shopMoney { amount currencyCode } }
+      }
+    }
+    fulfillments { id status displayStatus createdAt updatedAt inTransitAt deliveredAt
+      trackingInfo { company number url } }
+    refunds {
+      id createdAt note
+      totalRefundedSet { shopMoney { amount currencyCode } }
+      refundLineItems(first: 100) {
+        nodes { lineItem { id } quantity subtotalSet { shopMoney { amount currencyCode } } }
       }
     }
   }
@@ -49,7 +60,8 @@ query TovaraProductFetch($id: ID!) {
         title
         availableForSale
         inventoryQuantity
-        price { amount currencyCode }
+        price
+        inventoryItem { unitCost { amount currencyCode } }
       }
     }
     metafields(first: 50) {

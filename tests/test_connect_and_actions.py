@@ -11,18 +11,20 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
 from fastapi import FastAPI
 from services.mcp_api.auth import hash_capability_token
+from services.mcp_api.connect_session import configured_connectors
 from services.mcp_api.main import create_sprite_app
 from services.mock_meta.main import create_mock_meta_app
 from services.mock_meta.store import MockMetaStore
 
 from tests.clock import ManualClock
 from tovara_core.actions import ActionTokenService
-from tovara_core.settings import TovaraSettings
+from tovara_core.settings import ConnectorBinding, TovaraSettings
 from tovara_core.sizing import SizingTableService
 from tovara_core.storage import (
     EventsOutboxRepository,
@@ -30,6 +32,8 @@ from tovara_core.storage import (
     ShopifyRepository,
     SizingInquiryRepository,
     StoreConfigRepository,
+    initialize_schema,
+    open_sqlite,
 )
 
 _BOOTSTRAP_TOKEN = f"boot_{secrets.token_hex(8)}"
@@ -44,6 +48,29 @@ _CONNECTOR_IDS = {
     "resend": "conn_resend_id",
 }
 _PROTOCOL_VERSION = "2025-06-18"
+
+
+def test_configured_connectors_recognizes_structured_and_legacy_stripe_bindings(
+    tmp_path: Path,
+) -> None:
+    settings = TovaraSettings(
+        data_dir=tmp_path,
+        connector_bindings={
+            "meta": ConnectorBinding(provider="custom_api", connection_id="conn_meta")
+        },
+        connector_ids={"custom_api": "conn_stripe"},
+        stripe_provider="custom_api",
+    )
+    conn = open_sqlite(tmp_path / "connectors.sqlite")
+    initialize_schema(conn, ManualClock(), settings=settings)
+    try:
+        store = StoreConfigRepository(conn).get()
+        configured = configured_connectors(settings, store)
+
+        assert configured["meta"] is True
+        assert configured["stripe"] is True
+    finally:
+        conn.close()
 
 
 @dataclass
@@ -412,6 +439,15 @@ async def test_stripe_upgrade_calls_connector_and_returns_checkout_url(tmp_path:
     def responder(request: httpx.Request) -> httpx.Response:
         assert request.method == "POST"
         assert request.url.path == "/v1/gateway/stripe/conn_stripe_id/v1/checkout/sessions"
+        assert request.headers["content-type"].startswith("application/x-www-form-urlencoded")
+        payload = parse_qs(request.content.decode())
+        assert payload["mode"] == ["subscription"]
+        assert payload["line_items[0][price]"] == ["price_tovara_turnkey"]
+        assert payload["line_items[0][quantity]"] == ["1"]
+        assert payload["metadata[store_id]"] == ["1"]
+        assert payload["metadata[plan_tier]"] == ["paid_turnkey"]
+        assert payload["success_url"] == ["http://localhost:8080/connect?upgrade=success"]
+        assert payload["cancel_url"] == ["http://localhost:8080/connect?upgrade=cancel"]
         return httpx.Response(
             200,
             json={
@@ -430,14 +466,8 @@ async def test_stripe_upgrade_calls_connector_and_returns_checkout_url(tmp_path:
             _assert_html_security_headers(upgrade)
             assert "https://checkout.stripe.test/session/cs_test_123" in upgrade.text
             assert len(env.recorder.requests) == 1
-            payload = cast(dict[str, Any], json.loads(env.recorder.requests[0].content))
-            assert payload["mode"] == "subscription"
-            assert payload["client_reference_id"] == "paid_turnkey"
-            assert payload["line_items"] == [{"price": "price_tovara_turnkey", "quantity": 1}]
-            assert payload["metadata"]["store_id"] == "1"
-            assert payload["metadata"]["plan_tier"] == "paid_turnkey"
-            assert payload["success_url"] == "http://localhost:8080/connect?upgrade=success"
-            assert payload["cancel_url"] == "http://localhost:8080/connect?upgrade=cancel"
+            payload = parse_qs(env.recorder.requests[0].content.decode())
+            assert payload["client_reference_id"] == ["paid_turnkey"]
     finally:
         await _close_app(env.app)
 
@@ -477,11 +507,11 @@ async def test_stripe_upgrade_rejects_unknown_plan_and_ignores_host_header(
             )
             assert hostile.status_code == 200
             _assert_html_security_headers(hostile)
-            payload = cast(dict[str, Any], json.loads(env.recorder.requests[0].content))
-            assert payload["line_items"] == [{"price": "price_tovara_turnkey", "quantity": 1}]
-            assert payload["success_url"] == "https://sprite.example.test/connect?upgrade=success"
-            assert payload["cancel_url"] == "https://sprite.example.test/connect?upgrade=cancel"
-            assert "attacker.example" not in payload["success_url"]
+            payload = parse_qs(env.recorder.requests[0].content.decode())
+            assert payload["line_items[0][price]"] == ["price_tovara_turnkey"]
+            assert payload["success_url"] == ["https://sprite.example.test/connect?upgrade=success"]
+            assert payload["cancel_url"] == ["https://sprite.example.test/connect?upgrade=cancel"]
+            assert "attacker.example" not in payload["success_url"][0]
     finally:
         await _close_app(env.app)
 

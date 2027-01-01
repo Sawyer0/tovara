@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from tovara_core.gateway.client import SpritesGatewayClient
+from tovara_core.gateway.errors import GatewayTransportError
 
 
 class SlackGatewayAdapter:
@@ -24,9 +25,14 @@ class SlackGatewayAdapter:
         body: dict[str, Any] = {"channel": channel, "text": text}
         if blocks is not None:
             body["blocks"] = blocks
-        return await self._client.request_json(
+        response = await self._client.request_json(
             "slack",
             "chat.postMessage",
             method="POST",
             json_body=body,
         )
+        if response.get("ok") is not True:
+            error = response.get("error")
+            detail = error if isinstance(error, str) and error else "unknown Slack API error"
+            raise GatewayTransportError("client_4xx", 200, f"Slack API rejected message: {detail}")
+        return response

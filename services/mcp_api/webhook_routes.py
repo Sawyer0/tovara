@@ -10,7 +10,7 @@ import sqlite3
 from typing import Any, cast
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from services.mcp_api.webhook_extract import WebhookJobSpec, build_job_specs
 from tovara_core.clock import Clock
@@ -75,6 +75,31 @@ def _notify_runner(request: Request) -> None:
         notify()
 
 
+async def verify_meta_webhook(
+    ingress_token: str, request: Request
+) -> PlainTextResponse | JSONResponse:
+    """Verify Meta's webhook challenge without storing a plaintext token."""
+    conn = _app_conn(request)
+    store = await asyncio.to_thread(_load_store_config, conn)
+    expected = (store.webhook_ingress_token_hash or "").strip().lower()
+    path_digest = hashlib.sha256(ingress_token.encode("utf-8")).hexdigest()
+    if not expected or not hmac.compare_digest(path_digest, expected):
+        return JSONResponse(status_code=401, content={"detail": "unauthorized"})
+    query = request.query_params
+    mode = query.get("hub.mode", "")
+    verify_token = query.get("hub.verify_token", "")
+    verify_digest = hashlib.sha256(verify_token.encode("utf-8")).hexdigest()
+    if mode != "subscribe" or not hmac.compare_digest(verify_digest, expected):
+        return JSONResponse(status_code=403, content={"detail": "forbidden"})
+    challenge = query.get("hub.challenge")
+    if not challenge:
+        return JSONResponse(status_code=400, content={"detail": "missing challenge"})
+    return PlainTextResponse(
+        challenge,
+        headers={"Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 def create_webhook_router() -> APIRouter:
     """Build the zero-secret webhook hint-ingress router."""
     webhook_router = APIRouter()
@@ -119,6 +144,12 @@ def create_webhook_router() -> APIRouter:
         "/webhooks/{source}/{ingress_token}",
         ingest_webhook,
         methods=["POST"],
+        response_model=None,
+    )
+    webhook_router.add_api_route(
+        "/webhooks/meta/{ingress_token}",
+        verify_meta_webhook,
+        methods=["GET"],
         response_model=None,
     )
     return webhook_router

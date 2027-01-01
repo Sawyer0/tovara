@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from datetime import UTC, timedelta
 from typing import Any
 
 from tovara_core.gateway.client import SpritesGatewayClient
@@ -52,13 +53,24 @@ class ShopifyGatewayAdapter:
     ) -> dict[str, Any]:
         """Fetch one page of orders created within ``lookback_days``."""
         after_clause = f", after: {json.dumps(cursor)}" if cursor is not None else ""
+        cutoff = self._client.clock.now_utc() - timedelta(days=lookback_days)
+        cutoff_text = cutoff.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         query = (
             "query { orders("
             f"first: {page_size}{after_clause}, "
-            f'query: "created_at:>=-{lookback_days}d") '
-            "{ nodes { id name createdAt displayFinancialStatus totalPriceSet "
+            f"query: \"created_at:>='{cutoff_text}'\") "
+            "{ nodes { id name createdAt cancelledAt customer { id } "
+            "displayFinancialStatus displayFulfillmentStatus totalPriceSet "
             "{ shopMoney { amount currencyCode } } "
-            "lineItems(first: 50) { nodes { id sku quantity title } } } "
+            "customAttributes { key value } "
+            "lineItems(first: 100) { nodes { id sku quantity title product { id } "
+            "variant { id title sku } "
+            "originalUnitPriceSet { shopMoney { amount currencyCode } } } } "
+            "fulfillments { id status displayStatus createdAt updatedAt inTransitAt deliveredAt "
+            "trackingInfo { company number url } } "
+            "refunds { id createdAt note totalRefundedSet { shopMoney { amount currencyCode } } "
+            "refundLineItems(first: 100) { nodes { lineItem { id } quantity "
+            "subtotalSet { shopMoney { amount currencyCode } } } } } } "
             "pageInfo { hasNextPage endCursor } } }"
         )
         return await self.query_graphql(query)
@@ -73,9 +85,9 @@ class ShopifyGatewayAdapter:
         after_clause = f", after: {json.dumps(cursor)}" if cursor is not None else ""
         query = (
             f"query {{ products(first: {page_size}{after_clause}) "
-            "{ nodes { id title handle status "
-            "variants(first: 50) { nodes { id sku title availableForSale "
-            "price { amount currencyCode } } } "
+            "{ nodes { id title handle status descriptionHtml productType publishedAt "
+            "variants(first: 50) { nodes { id sku title availableForSale inventoryQuantity "
+            "price inventoryItem { unitCost { amount currencyCode } } } } "
             "metafields(first: 20) { nodes { namespace key value } } } "
             "pageInfo { hasNextPage endCursor } } }"
         )

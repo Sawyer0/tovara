@@ -1,0 +1,20 @@
+name: Weekly X-Ray Wake
+
+on:
+  schedule:
+    - cron: "17 13 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  wake-sprite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Enqueue the weekly X-Ray
+        env:
+          WAKE_URL: ${{ secrets.TOVARA_WEEKLY_XRAY_WAKE_URL }}
+        run: |
+          test -n "$WAKE_URL"
+          curl --fail --silent --show-error --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 5 --request POST "$WAKE_URL"

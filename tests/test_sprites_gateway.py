@@ -6,6 +6,7 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -153,6 +154,65 @@ async def test_request_resolves_override_connector_ids_and_rejects_missing(
         await client.request_json("shopify", "graphql.json")
     with pytest.raises(ValueError):
         await client.request_json("", "graphql.json")
+    await client.aclose()
+
+
+async def test_structured_custom_api_bindings_route_stripe_and_meta_independently(
+    tmp_path: Path,
+) -> None:
+    settings = TovaraSettings.model_validate(
+        {
+            "data_dir": tmp_path,
+            "gateway_base_url": _BASE,
+            "connector_ids": {
+                "stripe": {"provider": "custom_api", "connection_id": "c_stripe"},
+                "meta": {"provider": "custom_api", "connection_id": "c_meta"},
+            },
+        }
+    )
+    client = SpritesGatewayClient(settings)
+    with respx.mock(assert_all_called=True) as router:
+        stripe_route = router.get(f"{_BASE}/custom_api/c_stripe/v1/checkout/sessions/cs_1").mock(
+            return_value=httpx.Response(200, json={"id": "cs_1"})
+        )
+        meta_route = router.get(
+            f"{_BASE}/custom_api/c_meta/v22.0/m_1?fields=id,message,from,created_time"
+        ).mock(return_value=httpx.Response(200, json={"id": "m_1"}))
+        await StripeGatewayAdapter(client).fetch_checkout_session("cs_1")
+        await MetaGatewayAdapter(client).fetch_message("m_1")
+        assert stripe_route.call_count == 1
+        assert meta_route.call_count == 1
+    assert client.resolve_binding("stripe") == ("custom_api", "c_stripe")
+    assert client.resolve_binding("meta") == ("custom_api", "c_meta")
+    await client.aclose()
+
+
+async def test_legacy_stripe_provider_binding_remains_supported(tmp_path: Path) -> None:
+    settings = TovaraSettings(
+        data_dir=tmp_path,
+        gateway_base_url=_BASE,
+        connector_ids={"shopify": "c_shop", "custom_api": "c_stripe"},
+        stripe_provider="custom_api",
+    )
+    client = SpritesGatewayClient(settings)
+    assert client.resolve_binding("shopify") == ("shopify", "c_shop")
+    assert client.resolve_binding("stripe") == ("custom_api", "c_stripe")
+    await client.aclose()
+
+
+async def test_stripe_boolean_form_values_are_lowercase(tmp_path: Path) -> None:
+    client = SpritesGatewayClient(_settings(tmp_path), sleep=SleepRecorder())
+    with respx.mock(assert_all_called=True) as router:
+        route = router.post(f"{_BASE}/stripe/conn_stripe/v1/checkout/sessions").mock(
+            return_value=httpx.Response(200, json={"id": "cs_1"})
+        )
+        await StripeGatewayAdapter(client).create_checkout_session(
+            {"allow_promotion_codes": True, "metadata": {"enabled": False}}
+        )
+        assert route.call_count == 1
+        assert _route_requests(route)[0].content.decode() == (
+            "allow_promotion_codes=true&metadata%5Benabled%5D=false"
+        )
     await client.aclose()
 
 
@@ -514,7 +574,7 @@ async def test_shopify_adapter_routes_graphql_and_paces_below_floor(
 ) -> None:
     settings = _settings(tmp_path)
     recorder = SleepRecorder()
-    client = SpritesGatewayClient(settings, sleep=recorder)
+    client = SpritesGatewayClient(settings, clock=ManualClock(), sleep=recorder)
     pacer = ShopifyCostPacer(settings.shopify_cost_floor_ratio, sleep=recorder)
     adapter = ShopifyGatewayAdapter(client, pacer=pacer)
     expected_url = f"{_BASE}/shopify/conn_shopify/admin/api/2026-10/graphql.json"
@@ -560,13 +620,23 @@ async def test_shopify_adapter_routes_graphql_and_paces_below_floor(
         _assert_no_auth_headers(first_request)
         first_body = json.loads(first_request.content)
         first_query = first_body["query"]
-        assert "created_at:>=-30d" in first_query
+        assert "created_at:>='2025-12-02T00:00:00Z'" in first_query
+        assert "created_at:>=-" not in first_query
+        order_fields = (
+            "customer { id }",
+            "cancelledAt",
+            "displayFulfillmentStatus",
+            "fulfillments",
+            "refunds",
+        )
+        for field in order_fields:
+            assert field in first_query
         assert "first: 25" in first_query
         assert 'after: "cursor-1"' in first_query
         assert first_body["variables"] == {}
         second_body = json.loads(_route_requests(route)[1].content)
         second_query = second_body["query"]
-        assert "created_at:>=-90d" in second_query
+        assert "created_at:>='2025-10-03T00:00:00Z'" in second_query
         assert "first: 50" in second_query
         assert "after:" not in second_query
     await client.aclose()
@@ -590,6 +660,9 @@ async def test_shopify_adapter_fetch_products_and_query_variables(
         assert 'after: "p2"' in body["query"]
         assert "variants" in body["query"]
         assert "metafields" in body["query"]
+        assert "price {" not in body["query"]
+        for field in ("descriptionHtml", "publishedAt", "inventoryQuantity", "unitCost"):
+            assert field in body["query"]
         _assert_no_auth_headers(_route_requests(route)[0])
         variables_result = await adapter.query_graphql(
             "query One($id: ID!) { node(id: $id) { id } }", {"id": "gid://1"}
@@ -939,6 +1012,23 @@ async def test_slack_adapter_posts_to_chat_post_message(tmp_path: Path) -> None:
     await client.aclose()
 
 
+async def test_slack_adapter_raises_on_http_200_api_error(tmp_path: Path) -> None:
+    client = SpritesGatewayClient(_settings(tmp_path))
+    expected_url = f"{_BASE}/slack/conn_slack/chat.postMessage"
+    with respx.mock(assert_all_called=True) as router:
+        route = router.post(expected_url).mock(
+            return_value=httpx.Response(200, json={"ok": False, "error": "channel_not_found"})
+        )
+        adapter = SlackGatewayAdapter(client)
+        with pytest.raises(GatewayTransportError) as error:
+            await adapter.post_message(channel="C123", text="hello")
+        assert route.call_count == 1
+    assert error.value.kind == "client_4xx"
+    assert error.value.status_code == 200
+    assert "channel_not_found" in error.value.message
+    await client.aclose()
+
+
 async def test_stripe_adapter_creates_and_fetches_checkout_sessions(
     tmp_path: Path,
 ) -> None:
@@ -954,14 +1044,26 @@ async def test_stripe_adapter_creates_and_fetches_checkout_sessions(
             return_value=httpx.Response(200, json={"id": "cs_123", "status": "open"})
         )
         adapter = StripeGatewayAdapter(client)
-        created = await adapter.create_checkout_session({"mode": "payment", "line_items": []})
+        created = await adapter.create_checkout_session(
+            {
+                "mode": "payment",
+                "line_items": [{"price": "price_123", "quantity": 1}],
+                "metadata": {"store_id": "1", "plan_tier": "paid_turnkey"},
+            }
+        )
         assert created == {"id": "cs_123"}
         fetched = await adapter.fetch_checkout_session("cs_123")
         assert fetched == {"id": "cs_123", "status": "open"}
         create_request = _route_requests(create_route)[0]
-        assert json.loads(create_request.content) == {
-            "mode": "payment",
-            "line_items": [],
+        assert create_request.headers["content-type"].startswith(
+            "application/x-www-form-urlencoded"
+        )
+        assert parse_qs(create_request.content.decode()) == {
+            "mode": ["payment"],
+            "line_items[0][price]": ["price_123"],
+            "line_items[0][quantity]": ["1"],
+            "metadata[store_id]": ["1"],
+            "metadata[plan_tier]": ["paid_turnkey"],
         }
         _assert_no_auth_headers(create_request)
         assert fetch_route.call_count == 1

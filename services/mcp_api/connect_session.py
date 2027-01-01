@@ -26,7 +26,19 @@ _PAUSED_VALUES: dict[str, bool] = {
 
 
 def configured_connectors(settings: TovaraSettings, store: StoreConfigRecord) -> dict[str, bool]:
-    configured = {p for p, conn_id in settings.connector_ids.items() if conn_id.strip()}
+    configured = {
+        provider
+        for provider, binding in settings.connector_bindings.items()
+        if binding.connection_id.strip()
+    }
+    configured.update(
+        provider for provider, conn_id in settings.connector_ids.items() if conn_id.strip()
+    )
+    if (
+        settings.stripe_provider != "stripe"
+        and settings.connector_ids.get(settings.stripe_provider, "").strip()
+    ):
+        configured.add("stripe")
     try:
         decoded: Any = json.loads(store.connector_ids_json)
     except json.JSONDecodeError:
@@ -35,6 +47,13 @@ def configured_connectors(settings: TovaraSettings, store: StoreConfigRecord) ->
         for provider, conn_id in cast(dict[Any, Any], decoded).items():
             if isinstance(provider, str) and isinstance(conn_id, str) and conn_id.strip():
                 configured.add(provider)
+            elif isinstance(provider, str) and isinstance(conn_id, dict):
+                binding = cast(dict[Any, Any], conn_id)
+                if (
+                    isinstance(binding.get("connection_id"), str)
+                    and binding["connection_id"].strip()
+                ):
+                    configured.add(provider)
     return {provider: provider in configured for provider in PROVIDER_ORDER}
 
 

@@ -57,13 +57,14 @@ class TurnkeyAutopilotSubscriber:
         slack_adapter: SlackGatewayAdapter | None = None,
         resend_adapter: ResendGatewayAdapter | None = None,
         base_url: str | None = None,
+        gateway_client: SpritesGatewayClient | None = None,
     ) -> None:
         self._facade = facade
         self._llm_adapter = llm_adapter
         self._slack_adapter = slack_adapter
         self._resend_adapter = resend_adapter
         self._base_url = base_url
-        self._owned_gateway: SpritesGatewayClient | None = None
+        self._owned_gateway = gateway_client
         self._decider: TurnkeyDecider | None = None
 
     def _gateway(self) -> SpritesGatewayClient:

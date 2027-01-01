@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import secrets
 import shutil
 import sqlite3
 from collections.abc import AsyncIterator, Mapping, Sequence
@@ -13,6 +15,8 @@ from typing import Any, cast
 
 import httpx
 import pytest
+from scripts.run_sprite_server import create_live_sprite_app
+from services.mcp_api.auth import hash_capability_token
 from services.turnkey_client import (
     DEFAULT_LLM_MODEL,
     SIZING_AGENT_POLICY,
@@ -31,6 +35,8 @@ from tests.test_architecture_rules import (
 from tests.test_source_hygiene import scan_hygiene
 from tovara_core.actions import ActionTokenService
 from tovara_core.dispatch import ingest_or_coalesce_inquiry
+from tovara_core.events.outbox_actions import run_turnkey_dispatch
+from tovara_core.events.sep3415_store import emit_event_sync
 from tovara_core.facade import McpCoreFacade
 from tovara_core.gateway import (
     LlmGatewayAdapter,
@@ -736,6 +742,147 @@ async def test_turnkey_rejects_non_https_base_url_in_production(env: TurnkeyEnv)
     assert slack.messages == []
     assert resend.emails == []
     assert env.conn.execute("SELECT COUNT(*) FROM action_tokens").fetchone()[0] == 0
+
+
+async def test_live_app_uses_durable_turnkey_dispatch_with_injected_consumer(
+    tmp_path: Path,
+) -> None:
+    class Consumer:
+        def __init__(self) -> None:
+            self.events: list[tuple[str, dict[str, Any]]] = []
+            self.close_calls = 0
+
+        async def handle_event(self, event_name: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+            self.events.append((event_name, dict(payload)))
+            return {"handled": True}
+
+        async def aclose(self) -> None:
+            self.close_calls += 1
+
+    consumer = Consumer()
+    settings = TovaraSettings(data_dir=tmp_path, app_env="local")
+    app = create_live_sprite_app(
+        settings=settings,
+        clock=ManualClock(),
+        turnkey_consumer_factory=lambda _facade: cast(Any, consumer),
+    )
+    StoreConfigRepository(app.state.conn).update_fields(
+        {"plan_tier": "paid_turnkey"}, app.state.clock
+    )
+    emit_event_sync(
+        app.state.conn,
+        app.state.clock,
+        "drop.product_detected",
+        {"product_id": "prod_1"},
+    )
+    try:
+        assert await app.state.runner.run_once() is True
+        assert consumer.events == [("drop.product_detected", {"product_id": "prod_1"})]
+    finally:
+        await app.state.runner.aclose()
+        assert consumer.close_calls == 0
+        await consumer.aclose()
+        assert consumer.close_calls == 1
+        await app.state.facade.aclose()
+        await app.state.event_service.aclose()
+        await asyncio.to_thread(app.state.conn.close)
+
+
+@pytest.mark.parametrize("plan_tier", ["paid_turnkey", "free_byo_ai"])
+async def test_live_app_meta_webhook_dispatches_default_turnkey_consumer(
+    tmp_path: Path, plan_tier: str
+) -> None:
+    token = f"whk_{secrets.token_hex(8)}"
+    llm_requests: list[httpx.Request] = []
+
+    def gateway_receive(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/v22.0/mid_live"):
+            return httpx.Response(
+                200,
+                json={
+                    "id": "mid_live",
+                    "message": "Which hoodie size?",
+                    "from": {"id": "user_live"},
+                },
+            )
+        if request.url.path.endswith("/chat/completions"):
+            llm_requests.append(request)
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": _decision_content()}}]},
+            )
+        if request.url.path.endswith("/v22.0/ig_live/messages"):
+            return httpx.Response(200, json={"message_id": "reply_live"})
+        return httpx.Response(200, json={"ok": True})
+
+    settings = TovaraSettings(
+        data_dir=tmp_path / plan_tier,
+        gateway_base_url="http://sprite.internal/v1/gateway",
+        connector_ids={
+            "meta": "conn_meta",
+            "llm": "conn_llm",
+            "slack": "conn_slack",
+            "resend": "conn_resend",
+        },
+        app_env="local",
+    )
+    clock = ManualClock()
+    app = create_live_sprite_app(
+        settings=settings,
+        clock=clock,
+        http_transport=httpx.MockTransport(gateway_receive),
+    )
+    conn = cast(sqlite3.Connection, app.state.conn)
+    _seed_catalog(conn, clock)
+    StoreConfigRepository(conn).update_fields(
+        {
+            "shop_domain": "shop.example.com",
+            "plan_tier": plan_tier,
+            "ig_user_id": "ig_live",
+            "webhook_ingress_token_hash": hash_capability_token(token),
+        },
+        clock,
+    )
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            response = await client.post(
+                f"/webhooks/meta/{token}",
+                json={
+                    "object": "instagram",
+                    "entry": [{"messaging": [{"message": {"mid": "mid_live"}}]}],
+                },
+            )
+            assert response.status_code == 202
+            assert await app.state.runner.drain() >= 1
+            clock.advance(settings.dm_debounce_ms / 1000)
+            await app.state.runner.drain()
+        stored = SizingInquiryRepository(conn).get_inquiry_by_external_event_id("mid_live")
+        assert stored is not None
+        assert len(llm_requests) == (1 if plan_tier == "paid_turnkey" else 0)
+        expected_status = "replied" if plan_tier == "paid_turnkey" else "awaiting_agent"
+        assert stored.status == expected_status
+    finally:
+        await app.state.runner.aclose()
+        await app.state.turnkey_consumer.aclose()
+        await app.state.facade.aclose()
+        await app.state.event_service.aclose()
+        await asyncio.to_thread(conn.close)
+
+
+async def test_turnkey_dispatch_raises_when_consumer_reports_decider_failure() -> None:
+    class FailedConsumer:
+        async def handle_event(
+            self, _event_name: str, _payload: Mapping[str, Any]
+        ) -> dict[str, Any]:
+            return {"handled": False, "reason": "decider_failed"}
+
+    with pytest.raises(RuntimeError, match="turnkey_dispatch failed: decider_failed"):
+        await run_turnkey_dispatch(
+            payload={"event_name": "drop.product_detected", "event_payload": {"product_id": "p"}},
+            consumer=cast(Any, FailedConsumer()),
+        )
 
 
 async def test_turnkey_notifications_are_best_effort_and_never_raise(env: TurnkeyEnv) -> None:

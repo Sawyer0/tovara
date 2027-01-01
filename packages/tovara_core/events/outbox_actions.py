@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
@@ -15,6 +15,7 @@ from tovara_core.events.deadman_failover import (
     run_deadman_check as execute_deadman_check,
 )
 from tovara_core.events.deadman_failover import schedule_deadman_if_eligible
+from tovara_core.events.failover_notify import deliver_founder_upgrade_alert
 from tovara_core.events.meta_fetch_apply import apply_meta_hint
 from tovara_core.events.sep3415_service import Sep3415EventService
 from tovara_core.events.shopify_graphql import (
@@ -26,15 +27,17 @@ from tovara_core.events.shopify_graphql import (
 from tovara_core.events.shopify_order_apply import apply_shopify_order
 from tovara_core.events.shopify_product_apply import apply_shopify_products
 from tovara_core.events.stripe_fetch_apply import apply_stripe_checkout_session
+from tovara_core.events.turnkey_port import TurnkeyEventConsumer
 from tovara_core.events.webhook_delivery import deliver_subscription_event
 from tovara_core.events.xray_scheduled import evaluate_weekly_xray
 from tovara_core.gateway import (
     MetaGatewayAdapter,
+    ResendGatewayAdapter,
     ShopifyGatewayAdapter,
+    SlackGatewayAdapter,
     StripeGatewayAdapter,
 )
 from tovara_core.settings import TovaraSettings
-from tovara_core.storage import EventsOutboxRepository
 
 
 def _optional_str(payload: Mapping[str, Any], key: str) -> str | None:
@@ -51,25 +54,6 @@ def _require_str(payload: Mapping[str, Any], key: str) -> str:
     if value is None:
         raise ValueError(f"outbox job payload requires {key!r}")
     return value
-
-
-def _record_founder_upgrade_deferred(
-    conn: sqlite3.Connection,
-    clock: Clock,
-    payload: Mapping[str, Any],
-) -> None:
-    inquiry_id = _optional_str(payload, "inquiry_id")
-    EventsOutboxRepository(conn).append_audit_log(
-        actor="system",
-        action="founder_upgrade_alert_deferred",
-        outcome="queued_for_turnkey_delivery",
-        clock=clock,
-        target_id=inquiry_id,
-        metadata={
-            "alert_kind": "founder_upgrade",
-            "event_name": _optional_str(payload, "event_name"),
-        },
-    )
 
 
 async def run_debounce_flush(
@@ -107,6 +91,8 @@ async def run_deliver_mcp_webhook(
     http_client: httpx.AsyncClient,
     event_service: Sep3415EventService,
     resolver: Callable[..., list[Any]] | None,
+    slack_adapter: SlackGatewayAdapter | None = None,
+    resend_adapter: ResendGatewayAdapter | None = None,
 ) -> None:
     """Deliver a signed subscription event or log a policy escalation event."""
     subscription_id = _optional_str(payload, "subscription_id")
@@ -121,13 +107,39 @@ async def run_deliver_mcp_webhook(
         )
         return
     if _optional_str(payload, "alert_kind") == "founder_upgrade":
-        await asyncio.to_thread(_record_founder_upgrade_deferred, conn, clock, payload)
+        await deliver_founder_upgrade_alert(
+            conn,
+            settings,
+            clock,
+            payload,
+            slack_adapter=slack_adapter,
+            resend_adapter=resend_adapter,
+        )
         return
     event_name = _optional_str(payload, "event_name")
     if event_name is None:
         return
     event_payload = {key: value for key, value in payload.items() if key != "event_name"}
     await asyncio.to_thread(event_service.emit_event, event_name, event_payload)
+
+
+async def run_turnkey_dispatch(
+    *, payload: Mapping[str, Any], consumer: TurnkeyEventConsumer | None
+) -> None:
+    """Dispatch one durable event to the optional paid Turnkey consumer."""
+    event_name = _require_str(payload, "event_name")
+    raw_payload = payload.get("event_payload")
+    if not isinstance(raw_payload, Mapping):
+        raise ValueError("turnkey_dispatch payload requires an event_payload mapping")
+    if consumer is None:
+        raise RuntimeError("turnkey_dispatch requires a configured TurnkeyEventConsumer")
+    result = await consumer.handle_event(event_name, cast(Mapping[str, Any], raw_payload))
+    if result.get("handled") is False and result.get("reason") in {
+        "decider_failed",
+        "store_config_unavailable",
+        "notification_failed",
+    }:
+        raise RuntimeError(f"turnkey_dispatch failed: {result.get('reason')}")
 
 
 async def run_shopify_fetch_verify(
