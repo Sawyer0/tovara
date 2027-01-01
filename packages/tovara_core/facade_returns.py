@@ -41,19 +41,29 @@ async def fetch_return_payloads(
     payloads: list[tuple[ReturnProvider, dict[str, Any]]] = []
     for provider in adapter.configured_providers():
         cursor: str | None = None
+        next_page_url: str | None = None
         for page in range(1, max_pages + 1):
             if provider == "loop_returns":
-                payload = await adapter.fetch_loop_returns(since_utc=since_utc, page=page)
+                payload = await adapter.fetch_loop_returns(
+                    since_utc=since_utc, page=page, next_page_url=next_page_url
+                )
             else:
                 payload = await adapter.fetch_redo_returns(since_utc=since_utc, cursor=cursor)
             payloads.append((provider, payload))
             page_items = extract_return_entries(payload)
             next_cursor = extract_next_cursor(payload)
+            next_page = payload.get("nextPageUrl")
+            next_page_url = next_page if isinstance(next_page, str) and next_page else None
             if not page_items:
                 break
             if provider == "redo" and next_cursor is None:
                 break
-            if provider == "loop_returns" and not extract_has_more(payload) and next_cursor is None:
+            if (
+                provider == "loop_returns"
+                and not extract_has_more(payload)
+                and next_cursor is None
+                and next_page_url is None
+            ):
                 break
             cursor = next_cursor
     return payloads
@@ -80,6 +90,14 @@ def apply_return_reason_sync(
     with immediate_transaction(conn):
         for provider, payload in payloads:
             for entry in extract_return_entries(payload):
+                return_value = entry.get("return")
+                if isinstance(return_value, dict):
+                    nested = {
+                        key: val
+                        for key, val in cast(dict[str, Any], return_value).items()
+                        if val is not None
+                    }
+                    entry = {**entry, **nested}
                 external_id = first_id(
                     entry, "id", "return_id", "returnId", "external_id", "externalId"
                 )
@@ -100,6 +118,18 @@ def apply_return_reason_sync(
                     )
                     or "Unspecified"
                 )
+                parent_reason_data = entry.get("reason")
+                if isinstance(parent_reason_data, dict):
+                    parent_reason = (
+                        first_text(
+                            cast(dict[str, Any], parent_reason_data),
+                            "label",
+                            "name",
+                            "description",
+                            "text",
+                        )
+                        or parent_reason
+                    )
                 outcome_value = first_text(
                     entry, "outcome", "resolution", "disposition", "return_type", "type"
                 )

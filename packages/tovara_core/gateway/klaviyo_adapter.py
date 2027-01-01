@@ -19,6 +19,13 @@ class KlaviyoGatewayAdapter:
         """Return whether the optional Klaviyo connector is bound."""
         return self._client.has_binding("klaviyo")
 
+    def _headers(self) -> dict[str, str]:
+        return {
+            "revision": self._client.settings.klaviyo_api_revision,
+            "accept": "application/vnd.api+json",
+            "content-type": "application/vnd.api+json",
+        }
+
     async def upsert_profile(
         self, *, external_id: str, properties: Mapping[str, Any]
     ) -> str | None:
@@ -27,7 +34,7 @@ class KlaviyoGatewayAdapter:
             "klaviyo",
             "api/profile-import/",
             method="POST",
-            headers={"revision": self._client.settings.klaviyo_api_revision},
+            headers=self._headers(),
             json_body={
                 "data": {
                     "type": "profile",
@@ -52,7 +59,7 @@ class KlaviyoGatewayAdapter:
             "klaviyo",
             f"api/lists/{encoded_list}/relationships/profiles/",
             method="POST",
-            headers={"revision": self._client.settings.klaviyo_api_revision},
+            headers=self._headers(),
             json_body={"data": [{"type": "profile", "id": profile_id}]},
         )
 
@@ -85,6 +92,6 @@ class KlaviyoGatewayAdapter:
             "klaviyo",
             "api/events/",
             method="POST",
-            headers={"revision": self._client.settings.klaviyo_api_revision},
+            headers=self._headers(),
             json_body={"data": {"type": "event", "attributes": attributes}},
         )

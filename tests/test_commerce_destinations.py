@@ -35,7 +35,13 @@ from tovara_core.storage import (
 def _settings() -> TovaraSettings:
     return TovaraSettings(
         gateway_base_url="http://gateway.test/v1/gateway",
-        connector_ids={"gorgias": "conn_g", "klaviyo": "conn_k", "redo": "conn_r"},
+        connector_ids={
+            "gorgias": "conn_g",
+            "klaviyo": "conn_k",
+            "loop_returns": "conn_loop",
+            "redo": "conn_r",
+        },
+        redo_store_id="store_42",
     )
 
 
@@ -105,8 +111,19 @@ async def test_gorgias_ticket_creation_is_idempotent_and_strips_auth_headers() -
         posts = [request for request in requests if request.method == "POST"]
         assert len(posts) == 1
         payload = json.loads(posts[0].content)
+        assert payload["channel"] == "instagram-comment"
+        assert payload["via"] == "api"
+        assert payload["status"] == "open"
         assert payload["external_id"] == "tovara:i1"
-        assert {"tovara", "tovara-escalation", "tovara-inquiry:i1"}.issubset(set(payload["tags"]))
+        assert {"tovara", "tovara-escalation", "tovara-inquiry:i1"}.issubset(
+            {tag["name"] for tag in payload["tags"]}
+        )
+        message = payload["messages"][0]
+        assert message["channel"] == "instagram-comment"
+        assert message["via"] == "api"
+        assert message["from_agent"] is False
+        assert message["body_text"]
+        assert message["sender"] == {"id": "comment1", "name": "ig:i1"}
         assert "authorization" not in posts[0].headers
     finally:
         await client.aclose()
@@ -179,6 +196,10 @@ async def test_klaviyo_adapter_uses_revision_header_without_auth() -> None:
         assert profile_id == "profile_1"
         assert len(requests) == 3
         assert all(request.headers["revision"] == "2024-10-15" for request in requests)
+        assert all(request.headers["accept"] == "application/vnd.api+json" for request in requests)
+        assert all(
+            request.headers["content-type"] == "application/vnd.api+json" for request in requests
+        )
         assert all("authorization" not in request.headers for request in requests)
         assert requests[-1].url.path.endswith("lists/list_1/relationships/profiles/")
     finally:
@@ -218,9 +239,57 @@ async def test_returns_adapter_reads_only_configured_provider() -> None:
     client = SpritesGatewayClient(_settings(), transport=httpx.MockTransport(route))
     adapter = ReturnsGatewayAdapter(client)
     try:
-        assert adapter.configured_providers() == ("redo",)
+        assert adapter.configured_providers() == ("loop_returns", "redo")
         await adapter.fetch_redo_returns(since_utc="2026-12-01T00:00:00Z")
         assert methods == ["GET"]
+    finally:
+        await client.aclose()
+
+
+async def test_loop_returns_clamps_window_and_rejects_external_next_page() -> None:
+    requests: list[httpx.Request] = []
+
+    async def route(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"returns": []})
+
+    client = SpritesGatewayClient(
+        _settings(), clock=ManualClock(), transport=httpx.MockTransport(route)
+    )
+    adapter = ReturnsGatewayAdapter(client)
+    try:
+        await adapter.fetch_loop_returns(since_utc="2020-01-01T00:00:00Z")
+        query = requests[0].url.params
+        assert query["from"] == "2025-09-03 00:00:00"
+        assert query["to"] == "2026-01-01 00:00:00"
+        assert query["paginate"] == "true"
+        assert query["pageSize"] == "100"
+        await adapter.fetch_loop_returns(since_utc="2027-06-01 12:00:00", page_size=25)
+        clamped_query = requests[1].url.params
+        assert clamped_query["from"] == "2026-01-01 00:00:00"
+        assert clamped_query["to"] == "2026-01-01 00:00:00"
+        assert clamped_query["pageSize"] == "25"
+        with pytest.raises(ValueError, match="must target api.loopreturns.com"):
+            await adapter.fetch_loop_returns(
+                since_utc="2025-12-01T00:00:00Z",
+                next_page_url="https://attacker.example/api/v1/warehouse/return/list?page=2",
+            )
+        assert len(requests) == 2
+    finally:
+        await client.aclose()
+
+
+async def test_redo_returns_raises_without_store_id() -> None:
+    settings = TovaraSettings(
+        gateway_base_url="http://gateway.test/v1/gateway",
+        connector_ids={"redo": "conn_r"},
+    )
+    client = SpritesGatewayClient(
+        settings, transport=httpx.MockTransport(lambda _request: httpx.Response(200, json={}))
+    )
+    try:
+        with pytest.raises(ValueError, match="REDO_STORE_ID"):
+            await ReturnsGatewayAdapter(client).fetch_redo_returns(since_utc="2026-01-01T00:00:00Z")
     finally:
         await client.aclose()
 

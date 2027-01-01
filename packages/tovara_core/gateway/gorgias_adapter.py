@@ -178,10 +178,22 @@ class GorgiasGatewayAdapter:
             json_body={
                 "channel": channel,
                 "via": "api",
+                "status": "open",
                 "external_id": external_id,
-                "tags": tags,
+                "tags": [{"name": tag} for tag in tags],
                 "subject": redact_text(f"Tovara IG escalation: {safe_reason}")[:200],
-                "messages": [{"body_text": "\n".join(context), "from_agent": False}],
+                "messages": [
+                    {
+                        "channel": channel,
+                        "via": "api",
+                        "from_agent": False,
+                        "body_text": "\n".join(context),
+                        "sender": {
+                            "id": inquiry.sender_reply_target_id,
+                            "name": f"ig:{inquiry.inquiry_id}",
+                        },
+                    }
+                ],
             },
         )
         created: object = result.get("data", result)

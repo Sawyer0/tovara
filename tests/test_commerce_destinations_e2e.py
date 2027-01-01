@@ -262,7 +262,6 @@ async def test_gorgias_takeover_503_fails_closed_and_ignores_bot_and_closed_tick
         assert replayed["outcome"] == "idempotent_replay"
         assert len(calls) == pre_replay_calls
 
-        # A new key against an already-replied inquiry must NOT overwrite status to escalated.
         mode["gorgias_fail"] = True
         with pytest.raises(PolicyRejectionError) as conflict:
             await facade.send_ig_sizing_reply(
@@ -322,7 +321,11 @@ async def test_escalate_inquiry_redacts_gorgias_and_survives_gorgias_500(tmp_pat
         body_text = gorgias_bodies[0]["messages"][0]["body_text"]
         assert "jane@example.com" not in body_text
         assert "tok_secret_99" not in body_text
-        assert "tovara-reason:refund-cancel" in gorgias_bodies[0]["tags"]
+        assert gorgias_bodies[0]["channel"] == "instagram-direct-message"
+        assert gorgias_bodies[0]["via"] == "api"
+        assert gorgias_bodies[0]["status"] == "open"
+        assert gorgias_bodies[0]["messages"][0]["sender"] == {"id": "igsid_999", "name": "ig:inq_1"}
+        assert "tovara-reason:refund-cancel" in {tag["name"] for tag in gorgias_bodies[0]["tags"]}
 
         fail_gorgias["flag"] = True
         res2 = await facade.escalate_ig_inquiry("inq_1", "defect", "torn seam")
@@ -340,7 +343,6 @@ async def test_klaviyo_outbox_e2e_handles_202_204_and_503_retry(tmp_path: Path) 
     initialize_schema(conn, clock)
     now = clock.now_iso()
     shopify = ShopifyRepository(conn)
-    # Seed aged orders for a Fake VIP with customer_external_id + a stalled paid order.
     for idx, total in ((1, 20000), (2, 20000)):
         shopify.upsert_order(
             ShopifyOrderRecord(
@@ -440,10 +442,10 @@ async def test_klaviyo_outbox_e2e_handles_202_204_and_503_retry(tmp_path: Path) 
     try:
         xray = await facade.run_margin_xray(emit_alert=True)
         assert xray["klaviyo_jobs_enqueued"] == 2
-        assert requests == []  # Zero dual writes inside run_margin_xray!
+        assert requests == []
         assert EventsOutboxRepository(conn).get_latest_xray_run() is not None
 
-        await runner.drain()  # Fails with 503 and schedules retry without losing xray_runs
+        await runner.drain()
         assert EventsOutboxRepository(conn).get_latest_xray_run() is not None
 
         fail_klaviyo["flag"] = False
@@ -546,7 +548,7 @@ async def test_loop_returns_integer_ids_pagination_and_bracketed_line_resolution
             return httpx.Response(
                 200,
                 json={
-                    "has_more": True,
+                    "nextPageUrl": "https://api.loopreturns.com/api/v1/warehouse/return/list?page=2&paginate=true",
                     "returns": [
                         {
                             "id": 9001,
@@ -578,6 +580,11 @@ async def test_loop_returns_integer_ids_pagination_and_bracketed_line_resolution
             ReturnsGatewayAdapter(client), lookback_days=30, max_pages=3
         )
         assert len(pages_hit) == 2
+        assert all("/loop_returns/conn_loop/" in url for url in pages_hit)
+        assert "paginate=true" in pages_hit[0] and "pageSize=100" in pages_hit[0]
+        assert "from=2025-12-02%2000%3A00%3A00" in pages_hit[0]
+        assert "to=2026-01-01%2000%3A00%3A00" in pages_hit[0]
+        assert "page=2&paginate=true" in pages_hit[1]
         assert apply_return_reason_sync(conn, clock, payloads) == 1
         assert apply_return_reason_sync(conn, clock, payloads) == 1
         rows = ReturnReasonRepository(conn).list_return_reasons()
@@ -591,6 +598,75 @@ async def test_loop_returns_integer_ids_pagination_and_bracketed_line_resolution
     finally:
         await client.aclose()
         conn.close()
+
+
+async def test_redo_v22_store_scoped_pagination_and_nested_reason_payload(
+    tmp_path: Path,
+) -> None:
+    requests: list[httpx.Request] = []
+
+    async def route(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.params.get("after") == "cur_2":
+            return httpx.Response(200, json={"data": [], "pageInfo": {"hasNextPage": False}})
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "order": {"id": "500", "name": "#500"},
+                        "return": {
+                            "id": "redo_1",
+                            "order": None,
+                            "items": [
+                                {
+                                    "id": "item_1",
+                                    "sku": "TEE-M",
+                                    "quantity": 1,
+                                    "reason": {"id": "reason_99", "text": "Too small"},
+                                }
+                            ],
+                        },
+                    }
+                ],
+                "pageInfo": {"hasNextPage": True, "endCursor": "cur_2"},
+            },
+        )
+
+    settings = TovaraSettings(
+        gateway_base_url="http://gateway.test/v1/gateway",
+        connector_ids={"redo": "conn_r"},
+        redo_store_id="store_42",
+    )
+    client = SpritesGatewayClient(settings, transport=httpx.MockTransport(route))
+    try:
+        payloads = await fetch_return_payloads(
+            ReturnsGatewayAdapter(client), lookback_days=30, max_pages=3
+        )
+        assert len(payloads) == 2
+        assert requests[0].url.path.endswith("/redo/conn_r/v2.2/stores/store_42/returns")
+        assert requests[0].url.params["limit"] == "100"
+        assert requests[1].url.params["after"] == "cur_2"
+        entry = payloads[0][1]["data"][0]
+        from tovara_core.returns.parser import extract_reason_rows
+
+        rows = extract_reason_rows(entry)
+        assert rows[0]["id"] == "item_1"
+        assert rows[0]["return_reason"] == "Too small"
+        conn = open_sqlite(tmp_path / "redo_nested.sqlite")
+        clock = ManualClock()
+        initialize_schema(conn, clock)
+        try:
+            assert apply_return_reason_sync(conn, clock, payloads) == 1
+            saved = ReturnReasonRepository(conn).list_return_reasons()
+            assert saved[0].external_return_id == "redo_1"
+            assert saved[0].order_name == "#500"
+            assert saved[0].raw_reason == "Too small"
+            assert saved[0].fit_category == "too_small"
+        finally:
+            conn.close()
+    finally:
+        await client.aclose()
 
 
 def test_classifier_fit_directions_settings_and_header_guards(

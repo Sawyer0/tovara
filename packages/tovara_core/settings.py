@@ -83,6 +83,7 @@ class TovaraSettings(BaseModel):
     klaviyo_fake_vip_list_id: str | None = None
     gorgias_takeover_timeout_seconds: float = Field(default=5.0, gt=0)
     returns_sync_page_limit: int = Field(default=10, ge=1)
+    redo_store_id: str | None = None
     dm_debounce_ms: int = Field(default=3000, gt=0)
     max_debounce_ms: int = Field(default=12000, gt=0)
     agent_reply_sla_seconds: int = Field(default=180, gt=0)
@@ -124,6 +125,9 @@ class TovaraSettings(BaseModel):
         if self.klaviyo_fake_vip_list_id is not None:
             cleaned = self.klaviyo_fake_vip_list_id.strip()
             self.klaviyo_fake_vip_list_id = cleaned or None
+        if self.redo_store_id is not None:
+            cleaned_store_id = self.redo_store_id.strip()
+            self.redo_store_id = cleaned_store_id or None
         return self
 
 
