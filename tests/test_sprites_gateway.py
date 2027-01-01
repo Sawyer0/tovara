@@ -723,6 +723,59 @@ async def test_meta_adapter_fetch_paths_and_read_pacing(tmp_path: Path) -> None:
     await client.aclose()
 
 
+async def test_meta_graph_v22_round_trip_contract(tmp_path: Path) -> None:
+    client = SpritesGatewayClient(_settings(tmp_path))
+    adapter = MetaGatewayAdapter(client, ig_user_id="ig_user_1")
+    comment_url = f"{_BASE}/meta/conn_meta/v22.0/cmt_1?fields=id,text,from,media,timestamp"
+    message_url = f"{_BASE}/meta/conn_meta/v22.0/msg_1?fields=id,message,from,created_time"
+    reply_url = f"{_BASE}/meta/conn_meta/v22.0/ig_user_1/messages"
+    comment_payload = {
+        "id": "cmt_1",
+        "text": "What size should I get?",
+        "from": {"id": "igsid_1"},
+        "media": {"id": "media_1"},
+        "timestamp": "2026-12-30T12:00:00+0000",
+    }
+    message_payload = {
+        "id": "msg_1",
+        "message": "Do you have this in medium?",
+        "from": {"id": "igsid_1"},
+        "created_time": "2026-12-30T12:01:00+0000",
+    }
+    with respx.mock(assert_all_called=True) as router:
+        comment_route = router.get(comment_url).mock(
+            return_value=httpx.Response(200, json=comment_payload)
+        )
+        message_route = router.get(message_url).mock(
+            return_value=httpx.Response(200, json=message_payload)
+        )
+        reply_route = router.post(reply_url).mock(
+            side_effect=[
+                httpx.Response(200, json={"id": "reply_1"}),
+                httpx.Response(200, json={"id": "reply_2"}),
+            ]
+        )
+        assert await adapter.fetch_comment("cmt_1") == comment_payload
+        assert await adapter.fetch_message("msg_1") == message_payload
+        assert await adapter.send_private_reply("cmt_1", "Size M fits") == {"id": "reply_1"}
+        assert await adapter.send_dm_reply("igsid_1", "Size M fits") == {"id": "reply_2"}
+
+        assert str(_route_requests(comment_route)[0].url) == comment_url
+        assert str(_route_requests(message_route)[0].url) == message_url
+        reply_requests = _route_requests(reply_route)
+        assert [json.loads(request.content) for request in reply_requests] == [
+            {"recipient": {"comment_id": "cmt_1"}, "message": {"text": "Size M fits"}},
+            {"recipient": {"id": "igsid_1"}, "message": {"text": "Size M fits"}},
+        ]
+        for request in [
+            _route_requests(comment_route)[0],
+            _route_requests(message_route)[0],
+            *reply_requests,
+        ]:
+            _assert_no_auth_headers(request)
+    await client.aclose()
+
+
 async def test_meta_adapter_send_private_reply_body_and_no_retry_on_500(
     tmp_path: Path,
 ) -> None:

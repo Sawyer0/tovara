@@ -95,10 +95,6 @@ def render_dashboard_page(
         '<form method="post" action="/connect/upgrade">'
         '<label>Plan <input type="text" name="plan" value="paid_turnkey"></label>'
         '<button type="submit">Start Stripe upgrade</button></form></section>'
-        "<section><h2>Demo drop</h2>"
-        '<form method="post" action="/connect/trigger-drop">'
-        '<button type="submit">Trigger simulated IG drop rush</button>'
-        "</form></section>"
     )
     return _document("Tovara Connect", body)
 

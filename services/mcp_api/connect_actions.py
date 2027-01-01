@@ -20,7 +20,6 @@ from tovara_core.settings import TovaraSettings, validate_public_https_url
 from tovara_core.sizing import SizingTableService
 from tovara_core.storage import (
     EventsOutboxRepository,
-    OutboxJobRecord,
     SkuSizeTableRecord,
     StoreConfigRecord,
     StoreConfigRepository,
@@ -28,9 +27,6 @@ from tovara_core.storage import (
 )
 
 _RESUME_TARGETS: frozenset[str] = frozenset({"resume", "false", "0"})
-SANDBOX_COMMENT_TEXT = (
-    "What size should I get? I'm 5'11 and 180 lbs, which size fits the boxy hoodie?"
-)
 
 
 @dataclass(frozen=True)
@@ -96,17 +92,6 @@ def redeem_and_apply_action(conn: sqlite3.Connection, clock: Clock, token: str) 
             )
             return RedeemedAction("upgrade_turnkey", store=upgraded)
         raise UnsupportedActionTypeError(f"unsupported action type: {record.action_type}")
-
-
-def enqueue_meta_fetch_verify(
-    conn: sqlite3.Connection, clock: Clock, comment_id: str
-) -> OutboxJobRecord:
-    return EventsOutboxRepository(conn).enqueue_outbox_job(
-        "meta_fetch_verify",
-        {"source": "meta", "comment_id": comment_id},
-        clock,
-        dedupe_key=f"meta_fetch:comment:{comment_id}",
-    )
 
 
 def build_checkout_payload(settings: TovaraSettings, plan: str, price_id: str) -> dict[str, Any]:

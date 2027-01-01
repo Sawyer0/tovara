@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hmac
 import sqlite3
-import uuid
 from collections.abc import Sequence
 from typing import Any, cast
 
@@ -20,7 +19,6 @@ from services.mcp_api.connect_request import (
     ALLOWED_UPGRADE_PLANS,
     CLAIMED_MSG,
     CLAIMED_TITLE,
-    MOCK_META_UNAVAILABLE,
     admin_context,
     read_payload,
     state,
@@ -140,26 +138,6 @@ async def upgrade_plan(request: Request) -> HTMLResponse:
     return _html_response(checkout_page)
 
 
-async def trigger_drop(request: Request) -> HTMLResponse:
-    if await admin_context(request) is None:
-        return _html_response(pages.render_login_page(), 401)
-    comment_id = f"cmt_drop_{uuid.uuid4().hex[:12]}"
-    try:
-        await state(request, "facade").meta_adapter.seed_sandbox_comment(
-            comment_id=comment_id, text=actions.SANDBOX_COMMENT_TEXT
-        )
-    except (GatewayTransportError, ValueError):
-        return _message_page("Mock Meta sandbox unavailable", MOCK_META_UNAVAILABLE, 502)
-    conn = cast(sqlite3.Connection, state(request, "conn"))
-    clock = state(request, "clock")
-    await asyncio.to_thread(actions.enqueue_meta_fetch_verify, conn, clock, comment_id)
-    state(request, "runner").notify()
-    details = [("Comment ID", comment_id), ("Outbox job", "meta_fetch_verify")]
-    return _message_page(
-        "Simulated IG drop rush", "Seeded comment; fetch-back queued.", 200, details
-    )
-
-
 async def preview_action(token: str, request: Request) -> HTMLResponse:
     conn = cast(sqlite3.Connection, state(request, "conn"))
     clock = state(request, "clock")
@@ -210,7 +188,6 @@ def create_connect_router() -> APIRouter:
         ("/connect/rotate-mcp-token", rotate_mcp_token, "POST"),
         ("/connect/pause", toggle_pause, "POST"),
         ("/connect/upgrade", upgrade_plan, "POST"),
-        ("/connect/trigger-drop", trigger_drop, "POST"),
         ("/actions/{token}", preview_action, "GET"),
         ("/actions/{token}", redeem_action, "POST"),
         ("/status", public_status, "GET"),

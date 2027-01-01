@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import secrets
 import sqlite3
@@ -19,8 +18,6 @@ from fastapi import FastAPI
 from services.mcp_api.auth import hash_capability_token
 from services.mcp_api.connect_session import configured_connectors
 from services.mcp_api.main import create_sprite_app
-from services.mock_meta.main import create_mock_meta_app
-from services.mock_meta.store import MockMetaStore
 
 from tests.clock import ManualClock
 from tovara_core.actions import ActionTokenService
@@ -107,39 +104,6 @@ class GatewayRecorder:
     def respond(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         return self._responder(request)
-
-
-class MockMetaBridgeTransport(httpx.AsyncBaseTransport):
-    """Forward Sprite gateway meta calls to the mock Meta ASGI app."""
-
-    def __init__(self, meta_app: FastAPI) -> None:
-        self._meta_app = meta_app
-        self.requests: list[httpx.Request] = []
-
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        self.requests.append(request)
-        body = await request.aread()
-        path = request.url.path
-        prefix = "/v1/gateway/meta/conn_meta_id/"
-        assert path.startswith(prefix), path
-        suffix = path[len(prefix) :]
-        query = request.url.query.decode("utf-8") if request.url.query else ""
-        downstream_url = f"http://mock-meta/{suffix}" + (f"?{query}" if query else "")
-        downstream = httpx.Request(
-            request.method,
-            downstream_url,
-            headers={"content-type": request.headers.get("content-type", "application/json")},
-            content=body,
-        )
-        meta_transport = httpx.ASGITransport(app=self._meta_app)
-        response = await meta_transport.handle_async_request(downstream)
-        content = await response.aread()
-        return httpx.Response(
-            status_code=response.status_code,
-            headers=dict(response.headers),
-            content=content,
-            request=request,
-        )
 
 
 @asynccontextmanager
@@ -373,7 +337,6 @@ async def test_connect_mutations_require_admin_cookie(tmp_path: Path) -> None:
                 "/connect/rotate-mcp-token",
                 "/connect/pause",
                 "/connect/upgrade",
-                "/connect/trigger-drop",
             ):
                 response = await client.post(path, data={"paused": "true"})
                 assert response.status_code == 401
@@ -820,70 +783,18 @@ async def test_action_unknown_type_fails_closed_without_consuming_token(tmp_path
         await _close_app(env.app)
 
 
-async def test_trigger_drop_returns_502_when_meta_sandbox_unavailable(tmp_path: Path) -> None:
-    env = _make_app(
-        tmp_path,
-        lambda request: httpx.Response(404, json={"error": "not found"}),
-    )
-    conn = _conn(env.app)
+async def test_trigger_drop_route_is_removed_and_absent_from_dashboard(tmp_path: Path) -> None:
+    env = _make_app(tmp_path, lambda request: httpx.Response(500))
     try:
         async with _client(env.app) as client:
             bootstrap = await _claim_admin(client)
             assert bootstrap.status_code == 200
-            response = await client.post("/connect/trigger-drop")
-            assert response.status_code == 502
-            _assert_html_security_headers(response)
-            assert "Mock Meta sandbox unavailable on the meta connector." in response.text
-            assert conn.execute("SELECT COUNT(*) FROM outbox_jobs").fetchone()[0] == 0
+            assert "trigger-drop" not in bootstrap.text
+            assert "Mock Meta" not in bootstrap.text
+            removed = await client.post("/connect/trigger-drop")
+            assert removed.status_code == 404
     finally:
         await _close_app(env.app)
-
-
-async def test_trigger_drop_seeds_mock_meta_and_ingests_inquiry(tmp_path: Path) -> None:
-    clock = ManualClock()
-    meta_store = MockMetaStore(clock=clock)
-    meta_app = create_mock_meta_app(store=meta_store)
-    bridge = MockMetaBridgeTransport(meta_app)
-    settings = TovaraSettings(
-        data_dir=tmp_path / "data",
-        gateway_base_url="http://sprite.internal/v1/gateway",
-        connector_ids=dict(_CONNECTOR_IDS),
-        app_env="local",
-        public_base_url="http://localhost:8080",
-        bootstrap_token=_BOOTSTRAP_TOKEN,
-    )
-    app = create_sprite_app(settings, clock, http_transport=bridge)
-    conn = _conn(app)
-    try:
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-            bootstrap = await _claim_admin(client)
-            assert bootstrap.status_code == 200
-            response = await client.post("/connect/trigger-drop")
-            assert response.status_code == 200
-            _assert_html_security_headers(response)
-            assert "meta_fetch_verify" in response.text
-            match = re.search(r"cmt_drop_[0-9a-f]{12}", response.text)
-            assert match is not None
-            comment_id = match.group(0)
-            state = meta_store.list_objects()
-            assert comment_id in cast(dict[str, Any], state["comments"])
-            job_row = conn.execute(
-                "SELECT kind, payload_json FROM outbox_jobs WHERE dedupe_key = ?",
-                (f"meta_fetch:comment:{comment_id}",),
-            ).fetchone()
-            assert job_row is not None
-            assert job_row["kind"] == "meta_fetch_verify"
-            assert json.loads(cast(str, job_row["payload_json"]))["comment_id"] == comment_id
-            processed = await app.state.runner.drain()
-            assert processed >= 1
-            inquiry = SizingInquiryRepository(conn).get_inquiry_by_external_event_id(comment_id)
-            assert inquiry is not None
-            assert inquiry.status == "awaiting_agent"
-            assert "size" in (inquiry.coalesced_text or "").lower()
-    finally:
-        await app.state.runner.aclose()
-        await _close_app(app)
 
 
 async def test_status_returns_public_fields_without_secrets(tmp_path: Path) -> None:

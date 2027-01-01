@@ -18,7 +18,6 @@ from tovara_core.storage import StoreConfigRecord
 ALLOWED_UPGRADE_PLANS: tuple[str, ...] = ("paid_high_volume", "paid_turnkey")
 CLAIMED_TITLE = "Bootstrap token already claimed"
 CLAIMED_MSG = "This Sprite is already connected."
-MOCK_META_UNAVAILABLE = "Mock Meta sandbox unavailable on the meta connector."
 
 
 def state(request: Request, name: str) -> Any:

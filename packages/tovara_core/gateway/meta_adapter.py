@@ -82,30 +82,6 @@ class MetaGatewayAdapter:
             retry_post_connect=False,
         )
 
-    async def seed_sandbox_comment(
-        self,
-        *,
-        comment_id: str,
-        text: str,
-        media_id: str = "media_drop_1",
-        from_id: str = "igsid_drop_rush_1",
-        timestamp: str | None = None,
-    ) -> dict[str, Any]:
-        """Seed a simulated comment through the Meta connector sandbox endpoint."""
-        return await self._client.request_json(
-            "meta",
-            "mock/seed/comment",
-            method="POST",
-            json_body={
-                "comment_id": comment_id,
-                "text": text,
-                "media_id": media_id,
-                "from_id": from_id,
-                "timestamp": timestamp,
-            },
-            retry_post_connect=False,
-        )
-
     async def send_dm_reply(
         self,
         recipient_igsid: str,
