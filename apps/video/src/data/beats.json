@@ -1,61 +1,27 @@
 {
-  "bpm": 60,
-  "subdivisionBpm": 120,
+  "bpm": 120,
+  "subdivisionBpm": 240,
   "fps": 30,
   "beatFrames": 30,
   "halfBeatFrames": 15,
   "scenarios": {
-    "DropDayFlagship": {
-      "totalFrames": 900,
-      "durationSec": 30,
+    "TovaraLaunch": {
+      "totalFrames": 1200,
+      "durationSec": 40,
+      "sourceFile": "src/compositions/TovaraLaunch.tsx",
       "sceneNames": [
-        "DropRushHook",
-        "ZeroSecretSprite",
-        "Sep3415PolicyGate",
-        "NetAttribution",
-        "EndCardCta"
+        "DropRush",
+        "ConnectAi",
+        "ShopifySlack",
+        "LiveReplySale",
+        "SupportHandoff",
+        "OwnerPayoff",
+        "EndCard"
       ],
-      "beatEndpoints": [0, 150, 360, 600, 750, 900],
-      "transitions": [15, 15, 15, 15],
-      "transitionKinds": ["Slide", "Fade", "Slide", "Fade"]
-    },
-    "TurnkeySlackAutopilot": {
-      "totalFrames": 900,
-      "durationSec": 30,
-      "sceneNames": [
-        "DraftMetafieldHook",
-        "SlackOneClickApprove",
-        "TurnkeyBoundedAutopilot",
-        "ZeroSecretConnectHealth",
-        "EndCardCta"
-      ],
-      "beatEndpoints": [0, 150, 390, 630, 750, 900],
-      "transitions": [15, 15, 15, 15],
-      "transitionKinds": ["Fade", "Slide", "Wipe", "Fade"]
-    },
-    "ShortZeroSecretShield": {
-      "totalFrames": 450,
-      "durationSec": 15,
-      "sceneNames": [
-        "HostileInjectionAttack",
-        "DualPolicyVaultDefense",
-        "EndCardCta"
-      ],
-      "beatEndpoints": [0, 135, 330, 450],
-      "transitions": [15, 15],
-      "transitionKinds": ["Slide", "Fade"]
-    },
-    "ShortMarginXray": {
-      "totalFrames": 450,
-      "durationSec": 15,
-      "sceneNames": [
-        "FourCheckMarginScan",
-        "ProvenanceEnvelopeProof",
-        "EndCardCta"
-      ],
-      "beatEndpoints": [0, 165, 330, 450],
-      "transitions": [15, 15],
-      "transitionKinds": ["Wipe", "Fade"]
+      "beatEndpoints": [0, 150, 330, 510, 690, 870, 1050, 1200],
+      "transitions": [12, 12, 12, 12, 12, 12],
+      "transitionKinds": ["Slide", "Slide", "Slide", "Slide", "Slide", "Slide"],
+      "silentTwins": ["TovaraLaunch-16x9", "TovaraLaunch-9x16"]
     }
   }
 }

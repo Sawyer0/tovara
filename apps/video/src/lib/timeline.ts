@@ -1,11 +1,6 @@
 import beats from "../data/beats.json";
 
-export type ScenarioId =
-  | "DropDayFlagship"
-  | "TurnkeySlackAutopilot"
-  | "ShortZeroSecretShield"
-  | "ShortMarginXray";
-
+export type ScenarioId = "TovaraLaunch";
 export type AspectRatio = "16x9" | "9x16";
 export type CompositionId = `${ScenarioId}-${AspectRatio}`;
 
@@ -23,7 +18,7 @@ export type SceneWindow = {
 };
 
 export type BuiltTimeline = {
-  readonly totalFrames: 900 | 450;
+  readonly totalFrames: 1200;
   readonly fps: 30;
   readonly beats: number[];
   readonly transitions: number[];
@@ -34,13 +29,7 @@ export const FPS = 30 as const;
 export const BEAT_FRAMES = 30 as const;
 export const HALF_BEAT_FRAMES = 15 as const;
 
-export const SCENARIO_IDS: readonly ScenarioId[] = [
-  "DropDayFlagship",
-  "TurnkeySlackAutopilot",
-  "ShortZeroSecretShield",
-  "ShortMarginXray",
-] as const;
-
+export const SCENARIO_IDS: readonly ScenarioId[] = ["TovaraLaunch"] as const;
 export const ASPECT_RATIOS: readonly AspectRatio[] = ["16x9", "9x16"] as const;
 
 export const ASPECT_DIMENSIONS: Record<AspectRatio, { width: number; height: number }> = {
@@ -51,10 +40,12 @@ export const ASPECT_DIMENSIONS: Record<AspectRatio, { width: number; height: num
 type RawScenario = {
   totalFrames: number;
   durationSec: number;
+  sourceFile: string;
   sceneNames: string[];
   beatEndpoints: number[];
   transitions: number[];
   transitionKinds: string[];
+  silentTwins: string[];
 };
 
 function invariant(cond: boolean, msg: string): asserts cond {
@@ -79,7 +70,7 @@ export function buildTimeline(scenarioId: ScenarioId): BuiltTimeline {
   invariant(beats.fps === FPS, `Expected fps=${FPS}`);
   invariant(beats.beatFrames === BEAT_FRAMES, `Expected beatFrames=${BEAT_FRAMES}`);
   invariant(beats.halfBeatFrames === HALF_BEAT_FRAMES, `Expected halfBeat=${HALF_BEAT_FRAMES}`);
-  invariant(totalFrames === 900 || totalFrames === 450, `${scenarioId}: invalid totalFrames`);
+  invariant(totalFrames === 1200, `${scenarioId}: invalid totalFrames=${totalFrames}`);
   invariant(raw.durationSec * FPS === totalFrames, `${scenarioId}: durationSec mismatch`);
 
   const n = sceneNames.length;
