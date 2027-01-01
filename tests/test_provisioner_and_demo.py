@@ -96,11 +96,11 @@ def test_provisioner_runs_exact_commands_and_returns_bindings() -> None:
     assert result.connector_ids_json == json.dumps(
         _CONNECTORS, sort_keys=True, separators=(",", ":")
     )
-    assert result.bootstrap_url == (
-        "https://sprites.example.test/connect?bootstrap_token=boot_test_token_1234"
-    )
+    assert result.bootstrap_url == "https://sprites.example.test/connect"
+    assert "bootstrap_token=" not in result.bootstrap_url
     assert "boot_...1234" in result.bootstrap_token_hint
     assert "boot_test_token_1234" not in result.bootstrap_token_hint
+    assert "POST /connect/claim" in result.bootstrap_token_hint
     payload = result.to_dict()
     assert payload["sprite_name"] == "tovara-acme-store"
     assert payload["connector_bindings"] == _CONNECTORS
@@ -118,7 +118,8 @@ def test_provisioner_dry_run_plans_without_invoking_runner() -> None:
     assert result.commands_executed == []
     assert result.commands == _EXPECTED_COMMANDS
     assert result.connector_bindings == _CONNECTORS
-    assert result.bootstrap_url.endswith("bootstrap_token=boot_test_token_1234")
+    assert result.bootstrap_url == "https://sprites.example.test/connect"
+    assert "bootstrap_token=" not in result.bootstrap_url
 
 
 def test_provisioner_generates_bootstrap_token_when_omitted() -> None:
@@ -126,11 +127,10 @@ def test_provisioner_generates_bootstrap_token_when_omitted() -> None:
 
     result = run_provisioner(_request(bootstrap_token=None), runner=runner)
 
-    assert "bootstrap_token=" in result.bootstrap_url
-    token_fragment = result.bootstrap_url.split("bootstrap_token=", 1)[1]
-    assert token_fragment.startswith("boot_")
-    assert len(token_fragment) > 20
-    assert result.bootstrap_token_hint.startswith("One-time bootstrap token")
+    assert result.bootstrap_url == "https://sprites.example.test/connect"
+    assert "bootstrap_token=" not in result.bootstrap_url
+    assert result.bootstrap_token_hint.startswith("One-time bootstrap token (boot_...")
+    assert "POST /connect/claim" in result.bootstrap_token_hint
 
 
 @pytest.mark.parametrize(

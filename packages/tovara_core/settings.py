@@ -7,6 +7,7 @@ import os
 import uuid
 from pathlib import Path
 from typing import Any, Literal, Self, cast
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -70,6 +71,13 @@ class TovaraSettings(BaseModel):
     connector_ids: dict[str, str] = Field(default_factory=dict)
     stripe_provider: str = "stripe"
     stripe_price_id: str | None = None
+    public_base_url: str = "http://localhost:8080"
+    stripe_price_ids: dict[str, str] = Field(
+        default_factory=lambda: {
+            "paid_high_volume": "price_tovara_high_volume",
+            "paid_turnkey": "price_tovara_turnkey",
+        }
+    )
 
     @model_validator(mode="after")
     def _validate_debounce_bounds(self) -> Self:
@@ -100,25 +108,31 @@ def _read_yaml_config(config_path: Path) -> dict[str, Any]:
     return config
 
 
-def _parse_connector_ids(raw_value: str) -> dict[str, str]:
+def _parse_json_string_mapping(
+    raw_value: str, env_name: str, mapping_detail: str
+) -> dict[str, str]:
     try:
         decoded = json.loads(raw_value)
     except json.JSONDecodeError as error:
-        raise RuntimeError("CONNECTOR_IDS must be a JSON object") from error
+        raise RuntimeError(f"{env_name} must be a JSON object") from error
     if not isinstance(decoded, dict):
-        raise RuntimeError("CONNECTOR_IDS must be a JSON object")
+        raise RuntimeError(f"{env_name} must be a JSON object")
     decoded_mapping = cast(dict[Any, Any], decoded)
-    parsed_connectors: dict[str, str] = {}
+    parsed_mapping: dict[str, str] = {}
     for key, value in decoded_mapping.items():
         if not isinstance(key, str) or not isinstance(value, str):
-            raise RuntimeError("CONNECTOR_IDS must map provider names to string IDs")
-        parsed_connectors[key] = value
-    return parsed_connectors
+            raise RuntimeError(f"{env_name} must map {mapping_detail}")
+        parsed_mapping[key] = value
+    return parsed_mapping
 
 
 def _parse_env_value(field_name: str, raw_value: str) -> Any:
     if field_name == "connector_ids":
-        return _parse_connector_ids(raw_value)
+        return _parse_json_string_mapping(
+            raw_value, "CONNECTOR_IDS", "provider names to string IDs"
+        )
+    if field_name == "stripe_price_ids":
+        return _parse_json_string_mapping(raw_value, "STRIPE_PRICE_IDS", "plan names to price IDs")
     if field_name == "bootstrap_token":
         return raw_value or None
     if field_name in _INT_FIELDS:
@@ -151,6 +165,51 @@ def _ensure_data_dir(data_dir: Path) -> None:
         probe_path.unlink()
     except OSError as error:
         raise RuntimeError(f"DATA_DIR is not creatable or writable: {data_dir}") from error
+
+
+def validate_public_https_url(
+    raw_url: str,
+    *,
+    app_env: Literal["local", "staging", "production"],
+    allow_query_fragment: bool = True,
+) -> str:
+    """Require https URLs, allowing local http hosts only when app_env is local."""
+    stripped = raw_url.strip()
+    if not stripped:
+        raise ValueError("URL must be non-empty")
+    if "\\" in stripped or any(
+        char.isspace() or ord(char) < 32 or ord(char) == 127 for char in stripped
+    ):
+        raise ValueError("URL must not contain backslashes, whitespace, or control characters")
+    parsed = urlsplit(stripped)
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("URL must not include userinfo credentials")
+    if parsed.netloc.endswith(":"):
+        raise ValueError("URL must not end with an empty port")
+    port = parsed.port
+    if port == 0:
+        raise ValueError("URL port must be between 1 and 65535")
+    hostname = parsed.hostname
+    if not parsed.netloc or not hostname:
+        raise ValueError("URL must include a host")
+    if not allow_query_fragment and (
+        parsed.query or parsed.fragment or "?" in stripped or "#" in stripped
+    ):
+        raise ValueError("Base URL must not include query parameters or a fragment")
+    if parsed.scheme == "https":
+        return stripped
+    if (
+        app_env == "local"
+        and parsed.scheme == "http"
+        and hostname
+        in {
+            "localhost",
+            "127.0.0.1",
+            "testserver",
+        }
+    ):
+        return stripped
+    raise ValueError("URL must use the https scheme")
 
 
 def load_settings(config_path: Path | None = None) -> TovaraSettings:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import secrets
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -10,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from tests.clock import ManualClock
+from tovara_core.actions import ActionTokenService, UnsupportedActionTypeError
 from tovara_core.settings import TovaraSettings
 from tovara_core.storage import (
     TABLE_NAMES,
@@ -29,6 +32,7 @@ from tovara_core.storage import (
     SizeTableNotFoundError,
     SizingInquiryRepository,
     SkuSizeTableRecord,
+    StoreConfigRecord,
     StoreConfigRepository,
     immediate_transaction,
     initialize_schema,
@@ -131,12 +135,208 @@ def test_initialize_schema_pragmas_tables_seed_and_idempotent(tmp_path: Path) ->
         assert seeded.plan_tier == "free_byo_ai"
         assert seeded.monthly_reply_cap == 25
         assert seeded.session_epoch == 0
+        assert seeded.bootstrap_claimed == 0
         assert seeded.updated_at_utc == clock.now_iso()
         clock.advance(60)
         initialize_schema(conn, clock)
         assert StoreConfigRepository(conn).get().updated_at_utc == "2026-01-01T00:00:00.000Z"
         count = conn.execute("SELECT COUNT(*) FROM store_config").fetchone()[0]
         assert count == 1
+    finally:
+        conn.close()
+
+
+def test_claim_bootstrap_admin_claims_once_and_rejects_replay(tmp_path: Path) -> None:
+    conn, clock = _setup(tmp_path)
+    try:
+        repo = StoreConfigRepository(conn)
+        assert repo.get().bootstrap_claimed == 0
+        first_hash = secrets.token_hex(32)
+        claimed_at = clock.now_iso()
+        claimed = repo.claim_bootstrap_admin(first_hash, clock)
+        assert claimed is not None
+        assert claimed.bootstrap_claimed == 1
+        assert claimed.admin_session_secret_hash == first_hash
+        assert claimed.updated_at_utc == claimed_at
+        audits = EventsOutboxRepository(conn).list_audit_logs()
+        assert len(audits) == 1
+        assert audits[0].actor == "bootstrap"
+        assert audits[0].action == "claim_bootstrap_admin"
+        assert audits[0].outcome == "claimed"
+        assert audits[0].target_id == "store_config"
+
+        clock.advance(30)
+        second_hash = secrets.token_hex(32)
+        assert repo.claim_bootstrap_admin(second_hash, clock) is None
+        stored = repo.get()
+        assert stored.admin_session_secret_hash == first_hash
+        assert stored.updated_at_utc == claimed_at
+        assert len(EventsOutboxRepository(conn).list_audit_logs()) == 1
+    finally:
+        conn.close()
+
+
+def test_claim_bootstrap_admin_is_exclusive_across_connections(tmp_path: Path) -> None:
+    db_path = tmp_path / "tovara.sqlite"
+    setup_conn = open_sqlite(db_path)
+    clock = ManualClock()
+    try:
+        initialize_schema(setup_conn, clock)
+    finally:
+        setup_conn.close()
+
+    conn_a = open_sqlite(db_path)
+    conn_b = open_sqlite(db_path)
+    barrier = threading.Barrier(2)
+    hash_a = secrets.token_hex(32)
+    hash_b = secrets.token_hex(32)
+
+    def attempt(conn: sqlite3.Connection, secret_hash: str) -> StoreConfigRecord | None:
+        barrier.wait(timeout=5)
+        return StoreConfigRepository(conn).claim_bootstrap_admin(secret_hash, clock)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [
+                pool.submit(attempt, conn_a, hash_a),
+                pool.submit(attempt, conn_b, hash_b),
+            ]
+            results = [future.result(timeout=10) for future in futures]
+        claimed = [record for record in results if record is not None]
+        assert len(claimed) == 1
+        assert results.count(None) == 1
+        stored = StoreConfigRepository(conn_a).get()
+        assert stored.bootstrap_claimed == 1
+        assert stored.admin_session_secret_hash in {hash_a, hash_b}
+        assert claimed[0].admin_session_secret_hash == stored.admin_session_secret_hash
+        assert len(EventsOutboxRepository(conn_a).list_audit_logs()) == 1
+    finally:
+        conn_a.close()
+        conn_b.close()
+
+
+def _create_legacy_store_config_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE store_config (
+            id INTEGER PRIMARY KEY CHECK (id = 1), shop_domain TEXT, ig_user_id TEXT,
+            plan_tier TEXT NOT NULL DEFAULT 'free_byo_ai'
+                CHECK (plan_tier IN ('free_byo_ai', 'paid_high_volume', 'paid_turnkey')),
+            monthly_reply_cap INTEGER NOT NULL DEFAULT 25 CHECK (monthly_reply_cap >= 0),
+            replies_used_this_period INTEGER NOT NULL DEFAULT 0
+                CHECK (replies_used_this_period >= 0),
+            billing_period_start_utc TEXT,
+            outbound_paused INTEGER NOT NULL DEFAULT 0 CHECK (outbound_paused IN (0, 1)),
+            pause_reason TEXT,
+            two_way_ship_cost_cents INTEGER NOT NULL DEFAULT 1200
+                CHECK (two_way_ship_cost_cents >= 0),
+            promised_ship_days INTEGER NOT NULL DEFAULT 5
+                CHECK (promised_ship_days >= 0),
+            founder_email TEXT, slack_channel_id TEXT,
+            webhook_ingress_token_hash TEXT, mcp_bearer_token_hash TEXT,
+            admin_session_secret_hash TEXT,
+            connector_ids_json TEXT NOT NULL DEFAULT '{}',
+            session_epoch INTEGER NOT NULL DEFAULT 0 CHECK (session_epoch >= 0),
+            last_failover_alert_utc TEXT, updated_at_utc TEXT NOT NULL
+        )
+        """
+    )
+
+
+def test_initialize_schema_migrates_legacy_claimed_store_config_to_claimed(
+    tmp_path: Path,
+) -> None:
+    conn = open_sqlite(tmp_path / "legacy_claimed.sqlite")
+    clock = ManualClock()
+    legacy_hash = secrets.token_hex(32)
+    try:
+        _create_legacy_store_config_table(conn)
+        conn.execute(
+            """
+            INSERT INTO store_config (id, admin_session_secret_hash, updated_at_utc)
+            VALUES (1, ?, ?)
+            """,
+            (legacy_hash, clock.now_iso()),
+        )
+        columns_before = {
+            str(row[1]) for row in conn.execute("PRAGMA table_info(store_config)").fetchall()
+        }
+        assert "bootstrap_claimed" not in columns_before
+
+        initialize_schema(conn, clock)
+        initialize_schema(conn, clock)
+
+        columns_after = {
+            str(row[1]) for row in conn.execute("PRAGMA table_info(store_config)").fetchall()
+        }
+        assert "bootstrap_claimed" in columns_after
+        migrated = StoreConfigRepository(conn).get()
+        assert migrated.bootstrap_claimed == 1
+        assert migrated.admin_session_secret_hash == legacy_hash
+        assert StoreConfigRepository(conn).claim_bootstrap_admin(secrets.token_hex(32), clock) is (
+            None
+        )
+        assert StoreConfigRepository(conn).get().admin_session_secret_hash == legacy_hash
+    finally:
+        conn.close()
+
+
+def test_initialize_schema_migrates_legacy_unclaimed_store_config_and_claims_once(
+    tmp_path: Path,
+) -> None:
+    conn = open_sqlite(tmp_path / "legacy_unclaimed.sqlite")
+    clock = ManualClock()
+    try:
+        _create_legacy_store_config_table(conn)
+        conn.execute(
+            "INSERT INTO store_config (id, admin_session_secret_hash, updated_at_utc) "
+            "VALUES (1, NULL, ?)",
+            (clock.now_iso(),),
+        )
+        initialize_schema(conn, clock)
+        migrated = StoreConfigRepository(conn).get()
+        assert migrated.bootstrap_claimed == 0
+        assert migrated.admin_session_secret_hash is None
+        new_hash = secrets.token_hex(32)
+        claimed = StoreConfigRepository(conn).claim_bootstrap_admin(new_hash, clock)
+        assert claimed is not None
+        assert claimed.bootstrap_claimed == 1
+        assert claimed.admin_session_secret_hash == new_hash
+        assert StoreConfigRepository(conn).claim_bootstrap_admin(secrets.token_hex(32), clock) is (
+            None
+        )
+    finally:
+        conn.close()
+
+
+def test_action_service_fails_closed_on_unknown_action_type(tmp_path: Path) -> None:
+    conn, clock = _setup(tmp_path)
+    try:
+        raw_token = f"act_{secrets.token_hex(16)}"
+        token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
+        conn.execute("PRAGMA ignore_check_constraints = ON")
+        try:
+            conn.execute(
+                """
+                INSERT INTO action_tokens (
+                    token_hash, action_type, target_id, expires_at_utc,
+                    consumed_at_utc, created_at_utc
+                ) VALUES (?, 'delete_store', 'store_config', ?, NULL, ?)
+                """,
+                (token_hash, "2026-01-02T00:00:00.000Z", clock.now_iso()),
+            )
+        finally:
+            conn.execute("PRAGMA ignore_check_constraints = OFF")
+        service = ActionTokenService(conn, clock)
+        with pytest.raises(UnsupportedActionTypeError):
+            service.preview_token(raw_token)
+        with pytest.raises(UnsupportedActionTypeError):
+            service.redeem_token(raw_token, "founder@shop.test")
+        row = conn.execute(
+            "SELECT consumed_at_utc FROM action_tokens WHERE token_hash = ?", (token_hash,)
+        ).fetchone()
+        assert row["consumed_at_utc"] is None
+        assert EventsOutboxRepository(conn).list_audit_logs() == []
     finally:
         conn.close()
 

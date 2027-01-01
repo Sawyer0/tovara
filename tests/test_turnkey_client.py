@@ -659,6 +659,85 @@ async def test_paid_turnkey_drop_and_xray_notifications_escape_and_link(
     assert xray_record.target_id == "store_config"
 
 
+async def test_turnkey_drop_notification_defaults_to_public_base_url(env: TurnkeyEnv) -> None:
+    StoreConfigRepository(env.conn).update_fields(
+        {
+            "slack_channel_id": "#alerts",
+            "founder_email": "founder@example.com",
+        },
+        env.clock,
+    )
+    _seed_draft_table(env)
+    slack = FakeSlackAdapter()
+    resend = FakeResendAdapter()
+    subscriber = TurnkeyAutopilotSubscriber(
+        env.facade,
+        slack_adapter=cast(SlackGatewayAdapter, slack),
+        resend_adapter=cast(ResendGatewayAdapter, resend),
+    )
+
+    result = await subscriber.handle_event(
+        "drop.product_detected",
+        {"product_id": "prod_1", "title": "Boxy Hoodie"},
+    )
+
+    assert result["handled"] is True
+    assert len(slack.messages) == 1
+    blocks_json = json.dumps(slack.messages[0]["blocks"])
+    expected_prefix = f"{env.settings.public_base_url.rstrip('/')}/actions/act_"
+    assert expected_prefix in blocks_json
+    assert len(resend.emails) == 1
+
+
+async def test_turnkey_rejects_non_https_base_url_in_production(env: TurnkeyEnv) -> None:
+    StoreConfigRepository(env.conn).update_fields(
+        {
+            "slack_channel_id": "#alerts",
+            "founder_email": "founder@example.com",
+        },
+        env.clock,
+    )
+    _seed_draft_table(env)
+    env.settings.app_env = "production"
+    env.settings.public_base_url = "http://insecure.example.test"
+    slack = FakeSlackAdapter()
+    resend = FakeResendAdapter()
+    subscriber = TurnkeyAutopilotSubscriber(
+        env.facade,
+        slack_adapter=cast(SlackGatewayAdapter, slack),
+        resend_adapter=cast(ResendGatewayAdapter, resend),
+        base_url="http://also-insecure.example.test",
+    )
+
+    drop_result = await subscriber.handle_event(
+        "drop.product_detected",
+        {
+            "product_id": "prod_1",
+            "title": "Boxy Hoodie",
+            "base_url": "http://payload-insecure.example.test",
+        },
+    )
+
+    assert drop_result["handled"] is False
+    assert drop_result["reason"] == "notification_failed"
+    assert drop_result["error"] == "ValueError"
+    assert slack.messages == []
+    assert resend.emails == []
+    assert env.conn.execute("SELECT COUNT(*) FROM action_tokens").fetchone()[0] == 0
+
+    xray_result = await subscriber.handle_event(
+        "xray.alert_triggered",
+        {"check_id": "size_curve_cash_trap", "headline": "Cash trap"},
+    )
+
+    assert xray_result["handled"] is False
+    assert xray_result["reason"] == "notification_failed"
+    assert xray_result["error"] == "ValueError"
+    assert slack.messages == []
+    assert resend.emails == []
+    assert env.conn.execute("SELECT COUNT(*) FROM action_tokens").fetchone()[0] == 0
+
+
 async def test_turnkey_notifications_are_best_effort_and_never_raise(env: TurnkeyEnv) -> None:
     StoreConfigRepository(env.conn).update_fields(
         {

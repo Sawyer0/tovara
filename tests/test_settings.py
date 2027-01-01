@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import secrets
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
-from tovara_core.settings import TovaraSettings, load_settings
+from tovara_core.settings import TovaraSettings, load_settings, validate_public_https_url
 
 
 def _clear_tovara_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -40,6 +42,11 @@ def test_load_settings_reads_defaults_and_creates_data_dir(
     assert settings.shopify_cost_floor_ratio == 0.2
     assert settings.connector_ids == {}
     assert settings.bootstrap_token is None
+    assert settings.public_base_url == "http://localhost:8080"
+    assert settings.stripe_price_ids == {
+        "paid_high_volume": "price_tovara_high_volume",
+        "paid_turnkey": "price_tovara_turnkey",
+    }
 
 
 def test_load_settings_applies_environment_overrides_and_custom_yaml(
@@ -51,20 +58,44 @@ def test_load_settings_applies_environment_overrides_and_custom_yaml(
     config_path = config_dir / "defaults.yaml"
     config_path.write_text("dm_debounce_ms: 4500\n", encoding="utf-8")
     data_dir = tmp_path / "override-data"
+    bootstrap_token = f"boot_{secrets.token_hex(8)}"
+    stripe_price_ids = {
+        "paid_high_volume": f"price_{secrets.token_hex(4)}",
+        "paid_turnkey": f"price_{secrets.token_hex(4)}",
+    }
     monkeypatch.setenv("DATA_DIR", str(data_dir))
     monkeypatch.setenv("DM_DEBOUNCE_MS", "5000")
     monkeypatch.setenv("META_GRAPH_API_VERSION", "v23.0")
-    monkeypatch.setenv("BOOTSTRAP_TOKEN", "boot_local")
+    monkeypatch.setenv("BOOTSTRAP_TOKEN", bootstrap_token)
     monkeypatch.setenv("CONNECTOR_IDS", json.dumps({"shopify": "conn_1", "meta": "conn_2"}))
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://tovara.example.test")
+    monkeypatch.setenv("STRIPE_PRICE_IDS", json.dumps(stripe_price_ids))
 
     settings = load_settings(config_path)
 
     assert settings.data_dir == data_dir
     assert settings.dm_debounce_ms == 5000
     assert settings.meta_graph_api_version == "v23.0"
-    assert settings.bootstrap_token == "boot_local"
+    assert settings.bootstrap_token == bootstrap_token
     assert settings.connector_ids == {"shopify": "conn_1", "meta": "conn_2"}
+    assert settings.public_base_url == "https://tovara.example.test"
+    assert settings.stripe_price_ids == stripe_price_ids
     assert settings.max_debounce_ms == 12000
+
+
+@pytest.mark.parametrize(
+    "raw_value",
+    ["not-json", "[]", '"text"', '{"paid_turnkey": 123}', '{"paid_turnkey": null}'],
+)
+def test_load_settings_fails_loudly_for_invalid_stripe_price_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw_value: str
+) -> None:
+    _clear_tovara_environment(monkeypatch)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("STRIPE_PRICE_IDS", raw_value)
+
+    with pytest.raises(RuntimeError):
+        load_settings()
 
 
 def test_load_settings_fails_loudly_when_data_dir_is_unwritable(
@@ -102,3 +133,76 @@ def test_settings_rejects_max_debounce_below_dm_debounce() -> None:
 
     settings = TovaraSettings(dm_debounce_ms=5000, max_debounce_ms=5000)
     assert settings.max_debounce_ms == 5000
+
+
+def test_validate_public_https_url_accepts_https_and_local_http_only() -> None:
+    assert (
+        validate_public_https_url(" https://tovara.example/connect ", app_env="production")
+        == "https://tovara.example/connect"
+    )
+    assert (
+        validate_public_https_url(
+            "https://checkout.stripe.test/c/pay/cs_1?prefilled=1#top",
+            app_env="production",
+        )
+        == "https://checkout.stripe.test/c/pay/cs_1?prefilled=1#top"
+    )
+    assert (
+        validate_public_https_url(
+            "https://tovara.example:8443",
+            app_env="staging",
+            allow_query_fragment=False,
+        )
+        == "https://tovara.example:8443"
+    )
+    for local_url in (
+        "http://localhost:8080/connect",
+        "http://127.0.0.1:8080/connect",
+        "http://testserver/connect",
+    ):
+        assert validate_public_https_url(local_url, app_env="local") == local_url
+
+
+@pytest.mark.parametrize(
+    ("raw_url", "app_env", "allow_query_fragment"),
+    [
+        ("http://localhost:8080", "staging", True),
+        ("http://localhost:8080", "production", True),
+        ("http://127.0.0.1:8080", "production", True),
+        ("http://testserver", "production", True),
+        ("http://tovara.example", "local", True),
+        (r"http://attacker.example\@localhost", "local", True),
+        (r"https://tovara.example\evil", "production", True),
+        ("https://checkout.stripe.com@attacker.example/pay", "production", True),
+        ("https://user:pass@host.example", "production", True),
+        ("https://@host.example", "production", True),
+        ("https://host.example:99999", "production", True),
+        ("https://host.example:abc", "production", True),
+        ("https://host.example:0", "production", True),
+        ("https://host.example:", "production", True),
+        ("https://host.example?x=1", "production", False),
+        ("https://host.example#frag", "production", False),
+        ("https://host.example?", "production", False),
+        ("https://host.example#", "production", False),
+        ("javascript:alert(1)", "local", True),
+        ("data:text/html,<script>alert(1)</script>", "local", True),
+        ("/connect/upgrade", "local", True),
+        ("", "local", True),
+        ("   ", "local", True),
+        ("https://tovara.example/path with space", "local", True),
+        ("https://tovara.example/\x00control", "local", True),
+        ("https://tovara.example/\nnewline", "local", True),
+        ("https:///missing-host", "local", True),
+    ],
+)
+def test_validate_public_https_url_rejects_invalid_urls(
+    raw_url: str,
+    app_env: Literal["local", "staging", "production"],
+    allow_query_fragment: bool,
+) -> None:
+    with pytest.raises(ValueError):
+        validate_public_https_url(
+            raw_url,
+            app_env=app_env,
+            allow_query_fragment=allow_query_fragment,
+        )

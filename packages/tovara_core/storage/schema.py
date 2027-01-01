@@ -8,6 +8,7 @@ import sqlite3
 from tovara_core.clock import Clock
 from tovara_core.settings import TovaraSettings
 from tovara_core.storage.connection import immediate_transaction
+from tovara_core.storage.schema_migration import migrate_store_config_schema
 
 TABLE_NAMES: tuple[str, ...] = (
     "store_config",
@@ -45,6 +46,7 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         promised_ship_days INTEGER NOT NULL DEFAULT 5 CHECK (promised_ship_days >= 0),
         founder_email TEXT, slack_channel_id TEXT, webhook_ingress_token_hash TEXT,
         mcp_bearer_token_hash TEXT, admin_session_secret_hash TEXT,
+        bootstrap_claimed INTEGER NOT NULL DEFAULT 0 CHECK (bootstrap_claimed IN (0, 1)),
         connector_ids_json TEXT NOT NULL DEFAULT '{}',
         session_epoch INTEGER NOT NULL DEFAULT 0 CHECK (session_epoch >= 0),
         last_failover_alert_utc TEXT, updated_at_utc TEXT NOT NULL
@@ -53,8 +55,7 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
     CREATE TABLE IF NOT EXISTS shopify_products (
         product_id TEXT PRIMARY KEY, title TEXT NOT NULL, handle TEXT, body_html TEXT,
-        product_type TEXT, status TEXT,
-        metafields_json TEXT NOT NULL DEFAULT '{}',
+        product_type TEXT, status TEXT, metafields_json TEXT NOT NULL DEFAULT '{}',
         published_at_utc TEXT, synced_at_utc TEXT NOT NULL
     )
     """,
@@ -71,15 +72,15 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
     CREATE TABLE IF NOT EXISTS shopify_orders (
         order_id TEXT PRIMARY KEY, order_name TEXT, customer_hash TEXT,
-        financial_status TEXT, fulfillment_status TEXT,
-        total_cents INTEGER NOT NULL DEFAULT 0, cart_agent_ref TEXT,
-        cancelled_at_utc TEXT, created_at_utc TEXT NOT NULL, synced_at_utc TEXT NOT NULL
+        financial_status TEXT, fulfillment_status TEXT, cart_agent_ref TEXT,
+        total_cents INTEGER NOT NULL DEFAULT 0, created_at_utc TEXT NOT NULL,
+        cancelled_at_utc TEXT, synced_at_utc TEXT NOT NULL
     )
     """,
     """
     CREATE TABLE IF NOT EXISTS shopify_order_items (
-        line_item_id TEXT PRIMARY KEY,
-        order_id TEXT NOT NULL REFERENCES shopify_orders(order_id) ON DELETE CASCADE,
+        line_item_id TEXT PRIMARY KEY, order_id TEXT NOT NULL
+            REFERENCES shopify_orders(order_id) ON DELETE CASCADE,
         product_id TEXT, variant_id TEXT, size_label TEXT,
         quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity >= 1),
         unit_price_cents INTEGER NOT NULL DEFAULT 0 CHECK (unit_price_cents >= 0)
@@ -87,10 +88,10 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     """,
     """
     CREATE TABLE IF NOT EXISTS shopify_fulfillments (
-        fulfillment_id TEXT PRIMARY KEY,
-        order_id TEXT NOT NULL REFERENCES shopify_orders(order_id) ON DELETE CASCADE,
-        carrier TEXT, shipment_status TEXT, in_transit_at_utc TEXT,
-        last_scan_at_utc TEXT, delivered_at_utc TEXT, created_at_utc TEXT NOT NULL
+        fulfillment_id TEXT PRIMARY KEY, order_id TEXT NOT NULL
+            REFERENCES shopify_orders(order_id) ON DELETE CASCADE,
+        carrier TEXT, shipment_status TEXT, in_transit_at_utc TEXT, last_scan_at_utc TEXT,
+        delivered_at_utc TEXT, created_at_utc TEXT NOT NULL
     )
     """,
     """
@@ -161,8 +162,7 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     CREATE TABLE IF NOT EXISTS mcp_event_subscriptions (
         subscription_id TEXT PRIMARY KEY, event_name TEXT NOT NULL,
         filter_arguments_json TEXT NOT NULL DEFAULT '{}',
-        callback_url TEXT NOT NULL, client_secret TEXT NOT NULL,
-        expires_at_utc TEXT NOT NULL,
+        callback_url TEXT NOT NULL, client_secret TEXT NOT NULL, expires_at_utc TEXT NOT NULL,
         active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
         last_delivered_seq INTEGER NOT NULL DEFAULT 0 CHECK (last_delivered_seq >= 0),
         created_at_utc TEXT NOT NULL
@@ -202,8 +202,7 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     )
     """,
     """
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_jobs_active_dedupe
-        ON outbox_jobs (dedupe_key)
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_jobs_active_dedupe ON outbox_jobs (dedupe_key)
         WHERE dedupe_key IS NOT NULL AND status IN ('pending', 'running')
     """,
     """
@@ -211,8 +210,7 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         ON outbox_jobs (status, run_after_utc, created_at_utc)
     """,
     """
-    CREATE INDEX IF NOT EXISTS idx_ig_inquiries_status
-        ON ig_inquiries (status, received_at_utc)
+    CREATE INDEX IF NOT EXISTS idx_ig_inquiries_status ON ig_inquiries (status, received_at_utc)
     """,
 )
 
@@ -228,12 +226,13 @@ def initialize_schema(
     with immediate_transaction(conn):
         for statement in _SCHEMA_STATEMENTS:
             conn.execute(statement)
+        migrate_store_config_schema(conn)
         conn.execute(
             """
             INSERT OR IGNORE INTO store_config (
-                id, plan_tier, monthly_reply_cap, replies_used_this_period,
-                outbound_paused, two_way_ship_cost_cents, promised_ship_days,
-                connector_ids_json, session_epoch, updated_at_utc
+                id, plan_tier, monthly_reply_cap, replies_used_this_period, outbound_paused,
+                two_way_ship_cost_cents, promised_ship_days, connector_ids_json,
+                session_epoch, updated_at_utc
             ) VALUES (1, 'free_byo_ai', ?, 0, 0, ?, ?, ?, 0, ?)
             """,
             (
