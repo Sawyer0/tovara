@@ -7,12 +7,19 @@ import os
 import uuid
 from pathlib import Path
 from typing import Any, Literal, Self, cast
-from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from tovara_core.settings_connectors import (
+    normalize_connector_config,
+    parse_connector_bindings_json,
+    parse_connector_json,
+)
+from tovara_core.settings_urls import validate_public_https_url as _validate_public_https_url
+
 _DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "defaults.yaml"
+validate_public_https_url = _validate_public_https_url
 
 _INT_FIELDS = frozenset(
     {
@@ -38,6 +45,25 @@ _FLOAT_FIELDS = frozenset(
         "shopify_cost_floor_ratio",
     }
 )
+
+
+class ConnectorBinding(BaseModel):
+    """Gateway provider and connection ID for one logical integration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str = Field(min_length=1)
+    connection_id: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _trim_values(self) -> Self:
+        if not self.provider.strip():
+            raise ValueError("connector provider must be non-empty")
+        if not self.connection_id.strip():
+            raise ValueError("connector connection_id must be non-empty")
+        self.provider = self.provider.strip()
+        self.connection_id = self.connection_id.strip()
+        return self
 
 
 class TovaraSettings(BaseModel):
@@ -69,6 +95,9 @@ class TovaraSettings(BaseModel):
     shopify_cost_floor_ratio: float = Field(default=0.2, gt=0, le=1)
     bootstrap_token: str | None = None
     connector_ids: dict[str, str] = Field(default_factory=dict)
+    connector_bindings: dict[str, ConnectorBinding] = Field(default_factory=dict)
+    stripe_provider: str = "stripe"
+    stripe_price_id: str | None = None
     public_base_url: str = "http://localhost:8080"
     stripe_price_ids: dict[str, str] = Field(
         default_factory=lambda: {
@@ -76,6 +105,11 @@ class TovaraSettings(BaseModel):
             "paid_turnkey": "price_tovara_turnkey",
         }
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _parse_connector_bindings(cls, value: Any) -> Any:
+        return normalize_connector_config(value)
 
     @model_validator(mode="after")
     def _validate_debounce_bounds(self) -> Self:
@@ -126,9 +160,9 @@ def _parse_json_string_mapping(
 
 def _parse_env_value(field_name: str, raw_value: str) -> Any:
     if field_name == "connector_ids":
-        return _parse_json_string_mapping(
-            raw_value, "CONNECTOR_IDS", "provider names to string IDs"
-        )
+        return parse_connector_json(raw_value)
+    if field_name == "connector_bindings":
+        return parse_connector_bindings_json(raw_value)
     if field_name == "stripe_price_ids":
         return _parse_json_string_mapping(raw_value, "STRIPE_PRICE_IDS", "plan names to price IDs")
     if field_name == "bootstrap_token":
@@ -163,51 +197,6 @@ def _ensure_data_dir(data_dir: Path) -> None:
         probe_path.unlink()
     except OSError as error:
         raise RuntimeError(f"DATA_DIR is not creatable or writable: {data_dir}") from error
-
-
-def validate_public_https_url(
-    raw_url: str,
-    *,
-    app_env: Literal["local", "staging", "production"],
-    allow_query_fragment: bool = True,
-) -> str:
-    """Require https URLs, allowing local http hosts only when app_env is local."""
-    stripped = raw_url.strip()
-    if not stripped:
-        raise ValueError("URL must be non-empty")
-    if "\\" in stripped or any(
-        char.isspace() or ord(char) < 32 or ord(char) == 127 for char in stripped
-    ):
-        raise ValueError("URL must not contain backslashes, whitespace, or control characters")
-    parsed = urlsplit(stripped)
-    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
-        raise ValueError("URL must not include userinfo credentials")
-    if parsed.netloc.endswith(":"):
-        raise ValueError("URL must not end with an empty port")
-    port = parsed.port
-    if port == 0:
-        raise ValueError("URL port must be between 1 and 65535")
-    hostname = parsed.hostname
-    if not parsed.netloc or not hostname:
-        raise ValueError("URL must include a host")
-    if not allow_query_fragment and (
-        parsed.query or parsed.fragment or "?" in stripped or "#" in stripped
-    ):
-        raise ValueError("Base URL must not include query parameters or a fragment")
-    if parsed.scheme == "https":
-        return stripped
-    if (
-        app_env == "local"
-        and parsed.scheme == "http"
-        and hostname
-        in {
-            "localhost",
-            "127.0.0.1",
-            "testserver",
-        }
-    ):
-        return stripped
-    raise ValueError("URL must use the https scheme")
 
 
 def load_settings(config_path: Path | None = None) -> TovaraSettings:

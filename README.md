@@ -76,16 +76,25 @@ environment variables read only in `packages/tovara_core/settings.py`. See
 `SPRITE_TASK_SOCKET_PATH`, API version fields, `BOOTSTRAP_TOKEN`,
 `PUBLIC_BASE_URL` (must use `https://` outside `APP_ENV=local`),
 `STRIPE_PRICE_IDS` (JSON mapping `paid_high_volume` and `paid_turnkey` to Stripe
-Price IDs), and `CONNECTOR_IDS` (JSON mapping `shopify`, `meta`, `slack`,
-`stripe`, `resend`, and `llm` to Fly Sprites Connector IDs). Never place
+Price IDs), and `CONNECTOR_IDS` (JSON mapping each logical service to its Fly
+Sprites Connector binding). Flat service-to-ID entries remain supported. Use
+structured bindings when multiple services share Fly's `custom_api` provider:
+
+```json
+{"shopify":"conn_shop","stripe":{"provider":"custom_api","connection_id":"conn_stripe_custom"},"meta":{"provider":"custom_api","connection_id":"conn_meta_custom"}}
+```
+
+Never place
 third-party credentials (`SHOPIFY_ACCESS_TOKEN`, `META_ACCESS_TOKEN`,
 `SLACK_BOT_TOKEN`, `STRIPE_SECRET_KEY`, `RESEND_API_KEY`, `OPENAI_API_KEY`, or
 `SPRITES_TOKEN`) inside the Sprite runtime.
 
-`services.mcp_api.main.create_sprite_app()` composes the FastAPI app (MCP
-server, webhook hint ingress, `/connect`, `/actions/{token}`, `/status`, and
-outbox runner). `services.mock_meta.main.create_mock_meta_app()` provides the
-Graph API v22.0 sandbox used behind a real Custom HTTP Connector URL.
+Run `uvicorn scripts.run_sprite_server:create_live_sprite_app --factory` to
+compose the live FastAPI app with the paid-tier Turnkey consumer. The underlying
+`services.mcp_api.main.create_sprite_app()` composes the MCP server, webhook
+hint ingress, `/connect`, `/actions/{token}`, `/status`, and outbox runner.
+`services.mock_meta.main.create_mock_meta_app()` provides the Graph API v22.0
+sandbox used behind a real Custom HTTP Connector URL.
 
 ## Connect and Action Links
 

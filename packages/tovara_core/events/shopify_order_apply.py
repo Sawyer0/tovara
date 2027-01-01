@@ -20,6 +20,10 @@ from tovara_core.events.shopify_field_parse import (
     size_label_from_variant,
 )
 from tovara_core.events.shopify_graphql import node_list
+from tovara_core.events.shopify_order_children import (
+    parse_order_fulfillments,
+    parse_order_refunds,
+)
 from tovara_core.settings import TovaraSettings
 from tovara_core.storage import (
     ShopifyOrderItemRecord,
@@ -119,6 +123,10 @@ def apply_shopify_order(
     with immediate_transaction(conn):
         shopify.upsert_order(order)
         _upsert_order_items(shopify, order_id, order_obj)
+        for fulfillment in parse_order_fulfillments(order_id, order_obj, now_iso):
+            shopify.upsert_fulfillment(fulfillment)
+        for refund in parse_order_refunds(order_id, order_obj, now_iso):
+            shopify.upsert_refund(refund)
         if cart_agent_ref is not None:
             reconcile_order_attribution(conn, order_id, settings)
     return order_id

@@ -93,7 +93,9 @@ def _parse_order_item(item_node: Any, order_id: str, index: int) -> ShopifyOrder
     quantity = (
         raw_quantity if isinstance(raw_quantity, int) and not isinstance(raw_quantity, bool) else 0
     )
-    unit_raw = money_amount(item.get("priceSet"))
+    unit_raw = money_amount(item.get("originalUnitPriceSet"))
+    if unit_raw is None:
+        unit_raw = money_amount(item.get("priceSet"))
     if unit_raw is None:
         unit_raw = item.get("price")
     if unit_raw is None and variant is not None:
@@ -121,10 +123,22 @@ def parse_order_node(
         order_id=order_id,
         order_name=text_or_none(node.get("name")) or text_or_none(node.get("order_name")),
         customer_hash=_customer_hash(node),
-        financial_status=text_or_none(node.get("displayFinancialStatus"))
-        or text_or_none(node.get("financial_status")),
-        fulfillment_status=text_or_none(node.get("displayFulfillmentStatus"))
-        or text_or_none(node.get("fulfillment_status")),
+        financial_status=(
+            status.lower()
+            if (
+                status := text_or_none(node.get("displayFinancialStatus"))
+                or text_or_none(node.get("financial_status"))
+            )
+            else None
+        ),
+        fulfillment_status=(
+            status.lower()
+            if (
+                status := text_or_none(node.get("displayFulfillmentStatus"))
+                or text_or_none(node.get("fulfillment_status"))
+            )
+            else None
+        ),
         total_cents=_order_total_cents(node),
         cart_agent_ref=_agent_ref(node),
         cancelled_at_utc=text_or_none(node.get("cancelledAt"))

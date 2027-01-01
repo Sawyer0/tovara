@@ -97,6 +97,11 @@ def _extract_shopify_jobs(
     payload: dict[str, Any], topic_header: str | None
 ) -> list[WebhookJobSpec]:
     topic = _identifier(payload.get("topic")) or _identifier(topic_header)
+    topic_head = topic.split("/", 1)[0].lower() if topic else ""
+    if topic_head in {"refund", "refunds", "fulfillment", "fulfillments"}:
+        parent_order = _normalize_shopify_gid(payload.get("order_id"), "Order")
+        if parent_order is not None:
+            return [_shopify_job(topic, "order", parent_order)]
     jobs: list[WebhookJobSpec] = []
     for body_key, type_name, resource in _SHOPIFY_DIRECT_KEYS:
         if body_key not in payload:
@@ -134,20 +139,28 @@ def _meta_change_identifiers(change: dict[str, Any]) -> list[tuple[str, Any]]:
         return [("comment", value.get("id"))]
     if field_name in {"messages", "message"}:
         message = _mapping(value.get("message"))
+        if (message is not None and message.get("is_echo") is True) or value.get("is_echo") is True:
+            return []
         mid = message.get("mid") if message is not None else None
         return [("message", mid or value.get("message_id") or value.get("mid"))]
     return []
 
 
 def _meta_entry_identifiers(entry: dict[str, Any]) -> list[tuple[str, Any]]:
-    raw_changes = entry.get("changes")
-    if not isinstance(raw_changes, list):
-        return []
     identifiers: list[tuple[str, Any]] = []
-    for raw_change in cast(list[Any], raw_changes):
-        change = _mapping(raw_change)
-        if change is not None:
-            identifiers.extend(_meta_change_identifiers(change))
+    raw_changes = entry.get("changes")
+    if isinstance(raw_changes, list):
+        for raw_change in cast(list[Any], raw_changes):
+            change = _mapping(raw_change)
+            if change is not None:
+                identifiers.extend(_meta_change_identifiers(change))
+    raw_messages = entry.get("messaging")
+    if isinstance(raw_messages, list):
+        for raw_message in cast(list[Any], raw_messages):
+            event = _mapping(raw_message)
+            message = _mapping(event.get("message")) if event is not None else None
+            if message is not None and message.get("is_echo") is not True:
+                identifiers.append(("message", message.get("mid")))
     return identifiers
 
 

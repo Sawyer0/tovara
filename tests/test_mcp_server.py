@@ -369,7 +369,10 @@ async def test_mcp_sync_shopify_store_persists_catalog_and_emits_drop(tmp_path: 
                                     "title": "L",
                                     "availableForSale": True,
                                     "inventoryQuantity": 7,
-                                    "price": {"amount": "45.00", "currencyCode": "USD"},
+                                    "price": "45.00",
+                                    "inventoryItem": {
+                                        "unitCost": {"amount": "20.00", "currencyCode": "USD"}
+                                    },
                                 }
                             ]
                         },
@@ -388,6 +391,7 @@ async def test_mcp_sync_shopify_store_persists_catalog_and_emits_drop(tmp_path: 
                         "name": "#1001",
                         "createdAt": "2025-12-01T00:00:00.000Z",
                         "displayFinancialStatus": "PAID",
+                        "displayFulfillmentStatus": "FULFILLED",
                         "totalPriceSet": {"shopMoney": {"amount": "45.00"}},
                         "lineItems": {
                             "nodes": [
@@ -402,10 +406,42 @@ async def test_mcp_sync_shopify_store_persists_catalog_and_emits_drop(tmp_path: 
                                         "sku": "HOOD-L",
                                     },
                                     "product": {"id": "gid://shopify/Product/501"},
-                                    "priceSet": {"shopMoney": {"amount": "45.00"}},
+                                    "originalUnitPriceSet": {
+                                        "shopMoney": {"amount": "45.00", "currencyCode": "USD"}
+                                    },
                                 }
                             ]
                         },
+                        "fulfillments": [
+                            {
+                                "id": "gid://shopify/Fulfillment/801",
+                                "status": "SUCCESS",
+                                "createdAt": "2025-12-02T10:00:00Z",
+                                "inTransitAt": "2025-12-02T12:00:00Z",
+                                "trackingInfo": [{"company": "Parcel", "number": "track-801"}],
+                            }
+                        ],
+                        "refunds": [
+                            {
+                                "id": "gid://shopify/Refund/901",
+                                "createdAt": "2025-12-03T10:00:00Z",
+                                "note": "size exchange",
+                                "refundLineItems": {
+                                    "nodes": [
+                                        {
+                                            "lineItem": {"id": "gid://shopify/OrderLineItem/1"},
+                                            "quantity": 1,
+                                            "subtotalSet": {
+                                                "shopMoney": {
+                                                    "amount": "45.00",
+                                                    "currencyCode": "USD",
+                                                }
+                                            },
+                                        }
+                                    ]
+                                },
+                            }
+                        ],
                     }
                 ],
                 "pageInfo": {"hasNextPage": False, "endCursor": None},
@@ -450,14 +486,27 @@ async def test_mcp_sync_shopify_store_persists_catalog_and_emits_drop(tmp_path: 
             assert variant is not None
             assert variant.numeric_variant_id == "12345"
             assert variant.price_cents == 4500
+            assert variant.unit_cost_cents == 2000
             assert variant.available_qty == 7
             assert variant.size_label == "L"
             order = shopify.get_order("gid://shopify/Order/101")
             assert order is not None
             assert order.total_cents == 4500
+            assert order.financial_status == "paid"
+            assert order.fulfillment_status == "fulfilled"
             items = shopify.list_order_items("gid://shopify/Order/101")
             assert len(items) == 1
             assert items[0].unit_price_cents == 4500
+            assert items[0].product_id == "gid://shopify/Product/501"
+            fulfillments = shopify.list_fulfillments("gid://shopify/Order/101")
+            assert len(fulfillments) == 1
+            assert fulfillments[0].carrier == "Parcel"
+            assert fulfillments[0].shipment_status == "success"
+            assert fulfillments[0].in_transit_at_utc == "2025-12-02T12:00:00Z"
+            refunds = shopify.list_refunds("gid://shopify/Order/101")
+            assert len(refunds) == 1
+            assert refunds[0].line_item_id == "gid://shopify/OrderLineItem/1"
+            assert refunds[0].refund_amount_cents == 4500
             assert items[0].variant_id == "gid://shopify/ProductVariant/12345"
 
             tables = SizingInquiryRepository(conn).list_size_tables_for_product(

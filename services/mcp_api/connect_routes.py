@@ -116,7 +116,8 @@ async def upgrade_plan(request: Request) -> HTMLResponse:
     payload = await read_payload(request)
     raw_plan = payload.get("plan")
     plan = raw_plan.strip() if isinstance(raw_plan, str) else ""
-    price_id = settings.stripe_price_ids.get(plan, "").strip()
+    override_price = (settings.stripe_price_id or "").strip() if plan == "paid_turnkey" else ""
+    price_id = override_price or settings.stripe_price_ids.get(plan, "").strip()
     if plan not in ALLOWED_UPGRADE_PLANS or not price_id:
         return _message_page("Invalid upgrade plan", "Choose a supported plan tier.", 400)
     try:

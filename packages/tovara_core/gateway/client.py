@@ -13,7 +13,7 @@ import httpx
 from tovara_core.clock import Clock, UtcClock
 from tovara_core.gateway.errors import GatewayTransportError
 from tovara_core.gateway.pacers import SleepFn
-from tovara_core.settings import TovaraSettings
+from tovara_core.settings import ConnectorBinding, TovaraSettings
 
 _FORBIDDEN_AUTH_HEADERS = frozenset(
     {
@@ -105,23 +105,53 @@ class SpritesGatewayClient:
         if self._owns_http_client:
             await self._http_client.aclose()
 
-    def _resolve_connection_id(self, provider: str) -> str:
-        source = (
-            self._connector_ids if self._connector_ids is not None else self._settings.connector_ids
-        )
-        connection_id = source.get(provider, "").strip()
+    def _resolve_override_binding(self, service: str) -> tuple[str, str] | None:
+        if self._connector_ids is None:
+            return None
+        connection_id = self._connector_ids.get(service, "").strip()
         if not connection_id:
-            raise ValueError(f"Missing connector id for provider {provider!r}")
-        return connection_id
+            legacy_provider = self._settings.stripe_provider
+            legacy_id = self._connector_ids.get(legacy_provider, "").strip()
+            if service != "stripe" or legacy_provider == "stripe" or not legacy_id:
+                raise ValueError(f"Missing connector binding for service {service!r}")
+            return legacy_provider, legacy_id
+        if service != "stripe":
+            return service, connection_id
+        binding = self._settings.connector_bindings.get(service)
+        provider = binding.provider if binding is not None else self._settings.stripe_provider
+        return provider, connection_id
+
+    def resolve_binding(self, service: str) -> tuple[str, str]:
+        """Resolve a logical service to its gateway provider and connection ID."""
+        normalized_service = service.strip()
+        if not normalized_service:
+            raise ValueError("Service must be non-empty")
+        override = self._resolve_override_binding(normalized_service)
+        if override is not None:
+            return override
+        binding = self._settings.connector_bindings.get(normalized_service)
+        if binding is None and normalized_service == "stripe":
+            legacy_provider = self._settings.stripe_provider
+            legacy_id = self._settings.connector_ids.get(legacy_provider, "").strip()
+            if legacy_provider != "stripe" and legacy_id:
+                binding = ConnectorBinding(provider=legacy_provider, connection_id=legacy_id)
+        if binding is None:
+            connection_id = self._settings.connector_ids.get(normalized_service, "").strip()
+            if connection_id:
+                binding = ConnectorBinding(provider=normalized_service, connection_id=connection_id)
+        if binding is None:
+            raise ValueError(f"Missing connector binding for service {normalized_service!r}")
+        return binding.provider.strip(), binding.connection_id.strip()
 
     def _build_url(self, provider: str, path: str) -> str:
         normalized_provider = provider.strip().strip("/")
-        if not normalized_provider:
-            raise ValueError("Provider must be non-empty")
-        connection_id = self._resolve_connection_id(normalized_provider)
+        gateway_provider, connection_id = self.resolve_binding(normalized_provider)
+        gateway_provider = gateway_provider.strip().strip("/")
+        if not gateway_provider:
+            raise ValueError("Gateway provider must be non-empty")
         base = self._settings.gateway_base_url.rstrip("/")
         suffix = path.lstrip("/")
-        return f"{base}/{normalized_provider}/{connection_id}/{suffix}"
+        return f"{base}/{gateway_provider}/{connection_id}/{suffix}"
 
     async def _perform_attempt(
         self,
@@ -131,12 +161,14 @@ class SpritesGatewayClient:
         json_body: Any,
         headers: dict[str, str],
         timeout_seconds: float,
+        form_body: Any = None,
     ) -> tuple[dict[str, Any] | None, GatewayTransportError | None, float | None]:
         try:
             response = await self._http_client.request(
                 method,
                 url,
-                json=json_body,
+                json=json_body if form_body is None else None,
+                data=form_body,
                 headers=headers,
                 timeout=timeout_seconds,
             )
@@ -181,6 +213,7 @@ class SpritesGatewayClient:
         headers: dict[str, str] | None = None,
         timeout_seconds: float = 10.0,
         retry_post_connect: bool = True,
+        form_body: Any = None,
     ) -> dict[str, Any]:
         """Send a request through the gateway and return the parsed JSON object."""
         url = self._build_url(provider, path)
@@ -194,6 +227,7 @@ class SpritesGatewayClient:
                 json_body=json_body,
                 headers=clean_headers,
                 timeout_seconds=timeout_seconds,
+                form_body=form_body,
             )
             if error is None:
                 assert payload is not None

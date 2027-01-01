@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import re
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -25,9 +26,12 @@ from tovara_core.dispatch import (
     validate_and_claim_sizing_reply,
 )
 from tovara_core.events import OutboxRunner
+from tovara_core.events.failover_notify import deliver_founder_upgrade_alert
 from tovara_core.events.outbox_store import compute_retry_delay_seconds
-from tovara_core.gateway import SpriteTaskHoldClient
-from tovara_core.settings import TovaraSettings
+from tovara_core.events.sep3415_service import Sep3415EventService
+from tovara_core.events.sep3415_store import emit_event_sync
+from tovara_core.gateway import SlackGatewayAdapter, SpritesGatewayClient, SpriteTaskHoldClient
+from tovara_core.settings import ConnectorBinding, TovaraSettings
 from tovara_core.storage import (
     EventsOutboxRepository,
     IgInquiryRecord,
@@ -224,8 +228,12 @@ async def test_runner_schedules_deadman_only_for_byo_ai_and_high_volume(
     assert inquiry.status == "awaiting_agent"
     repo = EventsOutboxRepository(env.conn)
     if not expect_deadman:
-        assert repo.count_active_outbox_jobs() == 0
-        assert repo.claim_due_outbox_job(env.clock) is None
+        assert repo.count_active_outbox_jobs() == 1
+        assert repo.claim_due_outbox_job(env.clock, kinds=("deadman_check",)) is None
+        turnkey_job = repo.claim_due_outbox_job(env.clock, kinds=("turnkey_dispatch",))
+        assert turnkey_job is not None
+        assert json.loads(turnkey_job.payload_json)["event_name"] == "ig.sizing_inquiry_received"
+        repo.complete_outbox_job(turnkey_job.job_id)
         return
     assert repo.count_active_outbox_jobs() == 1
     assert repo.claim_due_outbox_job(env.clock) is None
@@ -509,7 +517,8 @@ def test_retry_backoff_grows_exponentially_and_is_capped(
     assert compute_retry_delay_seconds(2) == 30
 
 
-async def test_founder_upgrade_alert_records_deferred_audit(env: OutboxEnv) -> None:
+async def test_founder_upgrade_alert_records_delivery_audit(env: OutboxEnv) -> None:
+    StoreConfigRepository(env.conn).update_fields({"founder_email": None}, env.clock)
     inquiry = _new_comment(env, "founder_alert_audit_1")
     _enqueue_deadman(env, inquiry.inquiry_id)
     runner = OutboxRunner(env.conn, env.settings, env.clock, resolver=_public_resolver)
@@ -521,11 +530,154 @@ async def test_founder_upgrade_alert_records_deferred_audit(env: OutboxEnv) -> N
     audits = [
         audit
         for audit in EventsOutboxRepository(env.conn).list_audit_logs(20)
-        if audit.action == "founder_upgrade_alert_deferred"
+        if audit.action == "founder_upgrade_alert_delivery"
     ]
     assert len(audits) == 1
-    assert audits[0].outcome == "queued_for_turnkey_delivery"
+    assert audits[0].outcome == "delivery_unavailable"
     assert audits[0].target_id == inquiry.inquiry_id
+
+
+@pytest.mark.parametrize("plan_tier", ["free_byo_ai", "paid_high_volume"])
+def test_non_turnkey_events_enqueue_no_turnkey_dispatch(env: OutboxEnv, plan_tier: str) -> None:
+    StoreConfigRepository(env.conn).update_fields({"plan_tier": plan_tier}, env.clock)
+    for event_name in (
+        "ig.sizing_inquiry_received",
+        "drop.product_detected",
+        "xray.alert_triggered",
+    ):
+        emit_event_sync(env.conn, env.clock, event_name, {"source_id": "source_1"})
+    rows = env.conn.execute(
+        "SELECT COUNT(*) FROM outbox_jobs WHERE kind = 'turnkey_dispatch'"
+    ).fetchone()
+    assert rows is not None and rows[0] == 0
+
+
+def test_paid_turnkey_events_enqueue_durable_dispatches(env: OutboxEnv) -> None:
+    StoreConfigRepository(env.conn).update_fields({"plan_tier": "paid_turnkey"}, env.clock)
+    for event_name in (
+        "ig.sizing_inquiry_received",
+        "drop.product_detected",
+        "xray.alert_triggered",
+    ):
+        emit_event_sync(env.conn, env.clock, event_name, {"source_id": event_name})
+    rows = env.conn.execute(
+        "SELECT payload_json FROM outbox_jobs WHERE kind = 'turnkey_dispatch' ORDER BY rowid"
+    ).fetchall()
+    assert [json.loads(row[0])["event_name"] for row in rows] == [
+        "ig.sizing_inquiry_received",
+        "drop.product_detected",
+        "xray.alert_triggered",
+    ]
+
+
+async def test_founder_alert_mints_action_and_sends_configured_channels(env: OutboxEnv) -> None:
+    class SlackRecorder:
+        def __init__(self) -> None:
+            self.text = ""
+
+        async def post_message(self, *, channel: str, text: str) -> dict[str, Any]:
+            assert channel == "C_TOVARA"
+            self.text = text
+            return {"ok": True}
+
+    class ResendRecorder:
+        def __init__(self) -> None:
+            self.html = ""
+
+        async def send_email(self, **kwargs: Any) -> dict[str, Any]:
+            self.html = str(kwargs["html"])
+            return {"id": "email_1"}
+
+    StoreConfigRepository(env.conn).update_fields(
+        {"slack_channel_id": "C_TOVARA", "founder_email": "founder@example.com"}, env.clock
+    )
+    env.settings.public_base_url = "https://tovara.example"
+    slack = SlackRecorder()
+    resend = ResendRecorder()
+    result = await deliver_founder_upgrade_alert(
+        env.conn,
+        env.settings,
+        env.clock,
+        {"inquiry_id": "inq_timeout_1"},
+        slack_adapter=cast(Any, slack),
+        resend_adapter=cast(Any, resend),
+    )
+    assert result == {"slack_sent": True, "email_sent": True, "outcome": "delivered"}
+    match = re.search(r"https://tovara\.example/actions/(act_[A-Za-z0-9_-]+)", slack.text)
+    assert match is not None
+    from tovara_core.actions import ActionTokenService
+
+    action = ActionTokenService(env.conn, env.clock).preview_token(match.group(1))
+    assert action is not None and action.action_type == "upgrade_turnkey"
+    assert match.group(1) in resend.html
+    audit = EventsOutboxRepository(env.conn).list_audit_logs(20)[0]
+    assert audit.action == "founder_upgrade_alert_delivery"
+    assert json.loads(audit.metadata_json) == {
+        "alert_kind": "founder_upgrade",
+        "email_sent": True,
+        "errors": {},
+        "slack_sent": True,
+    }
+
+
+async def test_founder_alert_without_configured_delivery_does_not_mint_token(
+    env: OutboxEnv,
+) -> None:
+    result = await deliver_founder_upgrade_alert(
+        env.conn,
+        env.settings,
+        env.clock,
+        {"inquiry_id": "inq_no_delivery"},
+        slack_adapter=None,
+        resend_adapter=None,
+    )
+
+    assert result == {"slack_sent": False, "email_sent": False, "outcome": "delivery_unavailable"}
+    assert env.conn.execute("SELECT COUNT(*) FROM action_tokens").fetchone()[0] == 0
+    audit = EventsOutboxRepository(env.conn).list_audit_logs(1)[0]
+    assert audit.outcome == "delivery_unavailable"
+
+
+async def test_founder_alert_records_slack_ok_false_as_not_sent(env: OutboxEnv) -> None:
+    StoreConfigRepository(env.conn).update_fields({"slack_channel_id": "C_TOVARA"}, env.clock)
+    env.settings.connector_ids["slack"] = "conn_slack"
+    gateway = SpritesGatewayClient(
+        env.settings,
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(200, json={"ok": False, "error": "channel_not_found"})
+        ),
+    )
+
+    result = await deliver_founder_upgrade_alert(
+        env.conn,
+        env.settings,
+        env.clock,
+        {"inquiry_id": "inq_slack_failure"},
+        slack_adapter=SlackGatewayAdapter(gateway),
+        resend_adapter=None,
+    )
+
+    assert result == {"slack_sent": False, "email_sent": False, "outcome": "delivery_unavailable"}
+    audit = EventsOutboxRepository(env.conn).list_audit_logs(1)[0]
+    metadata = cast(dict[str, Any], json.loads(audit.metadata_json))
+    assert metadata["slack_sent"] is False
+    assert metadata["errors"]["slack"] == "GatewayTransportError"
+    await gateway.aclose()
+
+
+async def test_sep3415_event_emission_invokes_wake_callback(env: OutboxEnv) -> None:
+    notifications: list[bool] = []
+    service = Sep3415EventService(
+        env.conn,
+        env.settings,
+        env.clock,
+        on_event_emitted=lambda: notifications.append(True),
+    )
+
+    service.emit_event("drop.product_detected", {"product_id": "prod_1"})
+
+    assert notifications == [True]
+    await service.aclose()
 
 
 async def test_stripe_unpaid_complete_session_does_not_upgrade_plan(env: OutboxEnv) -> None:
@@ -825,6 +977,46 @@ async def test_stripe_fetch_verify_updates_plan_and_audit_log(env: OutboxEnv) ->
     metadata = cast(dict[str, Any], json.loads(audits[0].metadata_json))
     assert metadata["payment_status"] == "paid"
     assert metadata["plan_tier"] == "paid_high_volume"
+
+
+async def test_stripe_fetch_verify_uses_structured_custom_api_binding(env: OutboxEnv) -> None:
+    env.settings.connector_bindings["stripe"] = ConnectorBinding(
+        provider="custom_api", connection_id="conn_stripe_custom"
+    )
+    requests: list[httpx.Request] = []
+
+    def gateway_receive(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "cs_custom",
+                "status": "complete",
+                "payment_status": "paid",
+                "metadata": {"plan_tier": "paid_turnkey"},
+            },
+        )
+
+    EventsOutboxRepository(env.conn).enqueue_outbox_job(
+        "stripe_fetch_verify",
+        {"checkout_session_id": "cs_custom", "plan_tier": "paid_turnkey"},
+        env.clock,
+    )
+    runner = OutboxRunner(
+        env.conn,
+        env.settings,
+        env.clock,
+        http_transport=httpx.MockTransport(gateway_receive),
+    )
+    try:
+        assert await runner.run_once() is True
+    finally:
+        await runner.aclose()
+
+    assert len(requests) == 1
+    assert requests[0].url.path.endswith(
+        "/custom_api/conn_stripe_custom/v1/checkout/sessions/cs_custom"
+    )
 
 
 class FacadeRecorder:

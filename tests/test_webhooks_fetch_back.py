@@ -123,6 +123,31 @@ async def test_forged_shopify_hint_fetches_authoritative_total_and_ignores_body(
                 "createdAt": "2025-12-01T00:00:00.000Z",
                 "displayFinancialStatus": "PAID",
                 "displayFulfillmentStatus": "UNFULFILLED",
+                "fulfillments": [
+                    {
+                        "id": "gid://shopify/Fulfillment/801",
+                        "status": "SUCCESS",
+                        "createdAt": "2025-12-02T10:00:00Z",
+                        "trackingInfo": [{"company": "Parcel", "number": "track-801"}],
+                    }
+                ],
+                "refunds": [
+                    {
+                        "id": "gid://shopify/Refund/901",
+                        "createdAt": "2025-12-03T10:00:00Z",
+                        "refundLineItems": {
+                            "nodes": [
+                                {
+                                    "lineItem": {"id": "gid://shopify/OrderLineItem/1"},
+                                    "quantity": 1,
+                                    "subtotalSet": {
+                                        "shopMoney": {"amount": "45.00", "currencyCode": "USD"}
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ],
                 "totalPriceSet": {"shopMoney": {"amount": "45.00", "currencyCode": "USD"}},
                 "lineItems": {
                     "nodes": [
@@ -184,7 +209,66 @@ async def test_forged_shopify_hint_fetches_authoritative_total_and_ignores_body(
             items = ShopifyRepository(conn).list_order_items("gid://shopify/Order/101")
             assert len(items) == 1
             assert items[0].unit_price_cents == 4500
+            fulfillments = ShopifyRepository(conn).list_fulfillments("gid://shopify/Order/101")
+            assert len(fulfillments) == 1
+            assert fulfillments[0].carrier == "Parcel"
+            refunds = ShopifyRepository(conn).list_refunds("gid://shopify/Order/101")
+            assert len(refunds) == 1
+            assert refunds[0].refund_amount_cents == 4500
             assert len(env.requests) == 1
+    finally:
+        await _close_env(env)
+
+
+async def test_product_webhook_preserves_inventory_item_unit_cost(tmp_path: Path) -> None:
+    def responder(request: httpx.Request) -> httpx.Response:
+        body = cast(dict[str, Any], json.loads(request.content))
+        if "product(id:" not in str(body.get("query", "")):
+            return httpx.Response(500)
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "product": {
+                        "id": "gid://shopify/Product/303",
+                        "title": "Costed Hoodie",
+                        "status": "ACTIVE",
+                        "variants": {
+                            "nodes": [
+                                {
+                                    "id": "gid://shopify/ProductVariant/304",
+                                    "sku": "COST-M",
+                                    "title": "M",
+                                    "price": "50.00",
+                                    "inventoryQuantity": 4,
+                                    "inventoryItem": {
+                                        "unitCost": {
+                                            "amount": "21.25",
+                                            "currencyCode": "USD",
+                                        }
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                }
+            },
+        )
+
+    env = _make_app(tmp_path, responder)
+    conn: Any = env.app.state.conn
+    try:
+        async with await _client_for(env) as client:
+            response = await client.post(
+                f"/webhooks/shopify/{_INGRESS_TOKEN}",
+                json={"id": 303},
+                headers={"X-Shopify-Topic": "products/update"},
+            )
+            assert response.json()["enqueued"] == 1
+        assert await env.app.state.runner.run_once() is True
+        variant = ShopifyRepository(conn).get_variant("gid://shopify/ProductVariant/304")
+        assert variant is not None
+        assert variant.unit_cost_cents == 2125
     finally:
         await _close_env(env)
 
@@ -200,6 +284,133 @@ def _list_jobs(conn: Any) -> list[Any]:
         if job is not None:
             jobs.append(job)
     return jobs
+
+
+async def test_meta_challenge_dm_echo_and_shopify_child_parent_hints(tmp_path: Path) -> None:
+    def responder(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/admin/api/2026-10/graphql.json"):
+            return httpx.Response(
+                200,
+                json={"data": {"order": {"id": "gid://shopify/Order/202"}}},
+            )
+        return httpx.Response(500)
+
+    env = _make_app(tmp_path, responder)
+    conn: Any = env.app.state.conn
+    try:
+        async with await _client_for(env) as client:
+            valid = await client.get(
+                f"/webhooks/meta/{_INGRESS_TOKEN}",
+                params={
+                    "hub.mode": "subscribe",
+                    "hub.verify_token": _INGRESS_TOKEN,
+                    "hub.challenge": "chal_123",
+                },
+            )
+            assert valid.status_code == 200
+            assert valid.headers["content-type"].startswith("text/plain")
+            assert valid.headers["referrer-policy"] == "no-referrer"
+            assert valid.headers["x-content-type-options"] == "nosniff"
+            assert valid.text == "chal_123"
+            empty_challenge = await client.get(
+                f"/webhooks/meta/{_INGRESS_TOKEN}",
+                params={
+                    "hub.mode": "subscribe",
+                    "hub.verify_token": _INGRESS_TOKEN,
+                    "hub.challenge": "",
+                },
+            )
+            assert empty_challenge.status_code == 400
+            wrong_path = await client.get(
+                "/webhooks/meta/wrong-token",
+                params={
+                    "hub.mode": "subscribe",
+                    "hub.verify_token": _INGRESS_TOKEN,
+                    "hub.challenge": "c",
+                },
+            )
+            assert wrong_path.status_code == 401
+            wrong_verify = await client.get(
+                f"/webhooks/meta/{_INGRESS_TOKEN}",
+                params={"hub.mode": "subscribe", "hub.verify_token": "wrong", "hub.challenge": "c"},
+            )
+            assert wrong_verify.status_code == 403
+            wrong_mode = await client.get(
+                f"/webhooks/meta/{_INGRESS_TOKEN}",
+                params={
+                    "hub.mode": "unsubscribe",
+                    "hub.verify_token": _INGRESS_TOKEN,
+                    "hub.challenge": "c",
+                },
+            )
+            assert wrong_mode.status_code == 403
+
+            dm = await client.post(
+                f"/webhooks/meta/{_INGRESS_TOKEN}",
+                json={
+                    "object": "instagram",
+                    "entry": [{"messaging": [{"message": {"mid": "m_dm_1"}}]}],
+                },
+            )
+            echo = await client.post(
+                f"/webhooks/meta/{_INGRESS_TOKEN}",
+                json={
+                    "object": "instagram",
+                    "entry": [{"messaging": [{"message": {"mid": "m_dm_2", "is_echo": True}}]}],
+                },
+            )
+            changes_echoes = await client.post(
+                f"/webhooks/meta/{_INGRESS_TOKEN}",
+                json={
+                    "object": "instagram",
+                    "entry": [
+                        {
+                            "changes": [
+                                {
+                                    "field": "messages",
+                                    "value": {
+                                        "message": {"mid": "m_change_echo_1", "is_echo": True}
+                                    },
+                                },
+                                {
+                                    "field": "messages",
+                                    "value": {"mid": "m_change_echo_2", "is_echo": True},
+                                },
+                            ]
+                        }
+                    ],
+                },
+            )
+            assert dm.json()["enqueued"] == 1
+            assert echo.json()["enqueued"] == 0
+            assert changes_echoes.json()["enqueued"] == 0
+            dm_jobs = [job for job in _list_jobs(conn) if job.kind == "meta_fetch_verify"]
+            assert len(dm_jobs) == 1
+            dm_payload = cast(dict[str, Any], json.loads(dm_jobs[0].payload_json))
+            assert dm_payload["message_id"] == "m_dm_1"
+
+            child = await client.post(
+                f"/webhooks/shopify/{_INGRESS_TOKEN}",
+                json={"id": 901, "order_id": 202},
+                headers={"X-Shopify-Topic": "refunds/create"},
+            )
+            assert child.json()["enqueued"] == 1
+            shopify_jobs = [job for job in _list_jobs(conn) if job.kind == "shopify_fetch_verify"]
+            child_payload = cast(dict[str, Any], json.loads(shopify_jobs[-1].payload_json))
+            assert child_payload["order_id"] == "gid://shopify/Order/202"
+            assert child_payload["topic"] == "refunds/create"
+            fulfillment = await client.post(
+                f"/webhooks/shopify/{_INGRESS_TOKEN}",
+                json={"id": 802, "order_id": 203},
+                headers={"X-Shopify-Topic": "fulfillments/update"},
+            )
+            assert fulfillment.json()["enqueued"] == 1
+            shopify_jobs = [job for job in _list_jobs(conn) if job.kind == "shopify_fetch_verify"]
+            fulfillment_payload = cast(dict[str, Any], json.loads(shopify_jobs[-1].payload_json))
+            assert fulfillment_payload["order_id"] == "gid://shopify/Order/203"
+            assert fulfillment_payload["topic"] == "fulfillments/update"
+    finally:
+        await _close_env(env)
 
 
 async def test_webhook_auth_body_cap_and_malformed_json(tmp_path: Path) -> None:

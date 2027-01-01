@@ -7,6 +7,10 @@ from typing import Any, cast
 
 from tovara_core.clock import Clock
 from tovara_core.events import Sep3415EventService
+from tovara_core.events.shopify_order_children import (
+    parse_order_fulfillments,
+    parse_order_refunds,
+)
 from tovara_core.facade_shopify_nodes import (
     as_mapping,
     parse_product_node,
@@ -102,8 +106,16 @@ def _persist_orders(
             continue
         order, items = parsed_order
         catalog.upsert_order(order)
+        for fulfillment in parse_order_fulfillments(order.order_id, node, synced_at):
+            catalog.upsert_fulfillment(fulfillment)
+        for refund in parse_order_refunds(order.order_id, node, synced_at):
+            catalog.upsert_refund(refund)
         counts["orders_synced"] += 1
         for item in items:
+            if item.product_id is None and item.variant_id is not None:
+                variant = catalog.get_variant(item.variant_id)
+                if variant is not None:
+                    item = item.model_copy(update={"product_id": variant.product_id})
             catalog.upsert_order_item(item)
 
 

@@ -16,16 +16,14 @@ from typing import Any, cast
 import httpx
 from fastapi import FastAPI
 from services.mcp_api.auth import hash_capability_token
-from services.mcp_api.main import create_sprite_app
 from services.mock_meta.main import create_mock_meta_app
 from services.mock_meta.store import MockMetaStore
-from services.turnkey_client.subscriber import TurnkeyAutopilotSubscriber
 
+from scripts.run_sprite_server import create_live_sprite_app
 from tovara_core.actions import ActionTokenService
 from tovara_core.clock import Clock, UtcClock, format_utc
 from tovara_core.dispatch.attribution import reconcile_order_attribution
 from tovara_core.facade import McpCoreFacade
-from tovara_core.gateway import LlmGatewayAdapter, SpritesGatewayClient
 from tovara_core.settings import TovaraSettings
 from tovara_core.storage import (
     AttributionRecord,
@@ -114,6 +112,7 @@ class ShopifyCannedResponder:
                 "handle": "boxy-hoodie",
                 "status": "ACTIVE",
                 "bodyHtml": "<p>Heavyweight boxy hoodie</p>",
+                "descriptionHtml": "<p>Heavyweight boxy hoodie</p>",
                 "productType": "hoodies",
                 "publishedAt": self._old_published,
                 "metafields": {
@@ -133,7 +132,10 @@ class ShopifyCannedResponder:
                             "title": "S",
                             "availableForSale": True,
                             "inventoryQuantity": 4,
-                            "price": {"amount": "45.00", "currencyCode": "USD"},
+                            "price": "45.00",
+                            "inventoryItem": {
+                                "unitCost": {"amount": "15.00", "currencyCode": "USD"}
+                            },
                         },
                         {
                             "id": _VARIANT_M_ID,
@@ -141,7 +143,10 @@ class ShopifyCannedResponder:
                             "title": "M",
                             "availableForSale": False,
                             "inventoryQuantity": 0,
-                            "price": {"amount": "45.00", "currencyCode": "USD"},
+                            "price": "45.00",
+                            "inventoryItem": {
+                                "unitCost": {"amount": "15.00", "currencyCode": "USD"}
+                            },
                         },
                         {
                             "id": _VARIANT_L_ID,
@@ -149,7 +154,10 @@ class ShopifyCannedResponder:
                             "title": "L",
                             "availableForSale": True,
                             "inventoryQuantity": 7,
-                            "price": {"amount": "45.00", "currencyCode": "USD"},
+                            "price": "45.00",
+                            "inventoryItem": {
+                                "unitCost": {"amount": "15.00", "currencyCode": "USD"}
+                            },
                         },
                     ]
                 },
@@ -159,7 +167,9 @@ class ShopifyCannedResponder:
             {
                 "id": _ORDER_SYNC_ID,
                 "name": "#1001",
+                "customer": {"id": "gid://shopify/Customer/301"},
                 "createdAt": self._old_order_at,
+                "cancelledAt": None,
                 "displayFinancialStatus": "PAID",
                 "displayFulfillmentStatus": "FULFILLED",
                 "totalPriceSet": {"shopMoney": {"amount": "45.00", "currencyCode": "USD"}},
@@ -173,6 +183,51 @@ class ShopifyCannedResponder:
                             "variant": {"id": _VARIANT_L_ID, "title": "L", "sku": "HOOD-L"},
                             "product": {"id": _PRODUCT_ID},
                             "priceSet": {"shopMoney": {"amount": "45.00", "currencyCode": "USD"}},
+                        }
+                    ]
+                },
+                "fulfillments": {
+                    "nodes": [
+                        {
+                            "id": "gid://shopify/Fulfillment/50101",
+                            "createdAt": self._old_order_at,
+                            "displayStatus": "DELIVERED",
+                            "trackingInfo": [{"company": "Demo Parcel", "number": "D50101"}],
+                            "events": {
+                                "nodes": [
+                                    {
+                                        "status": "DELIVERED",
+                                        "happenedAt": self._old_order_at,
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                },
+                "refunds": {
+                    "nodes": [
+                        {
+                            "id": "gid://shopify/Refund/50102",
+                            "createdAt": self._old_order_at,
+                            "note": "partial customer refund",
+                            "totalRefundedSet": {
+                                "shopMoney": {"amount": "5.00", "currencyCode": "USD"}
+                            },
+                            "refundLineItems": {
+                                "nodes": [
+                                    {
+                                        "id": "gid://shopify/RefundLineItem/50103",
+                                        "quantity": 1,
+                                        "lineItem": {"id": "gid://shopify/OrderLineItem/1"},
+                                        "subtotalSet": {
+                                            "shopMoney": {
+                                                "amount": "5.00",
+                                                "currencyCode": "USD",
+                                            }
+                                        },
+                                    }
+                                ]
+                            },
                         }
                     ]
                 },
@@ -475,6 +530,12 @@ async def _step_shopify_sync(runtime: DemoRuntime) -> dict[str, Any]:
     assert variant.numeric_variant_id == "12345"
     assert variant.available_qty == 7
     assert repo.get_order(_ORDER_SYNC_ID) is not None
+    assert [item.fulfillment_id for item in repo.list_fulfillments(_ORDER_SYNC_ID)] == [
+        "gid://shopify/Fulfillment/50101"
+    ]
+    assert [item.refund_id for item in repo.list_refunds(_ORDER_SYNC_ID)] == [
+        "gid://shopify/Refund/50102:0"
+    ]
     inquiries = SizingInquiryRepository(runtime.conn)
     tables = inquiries.list_size_tables_for_product(_PRODUCT_ID)
     assert len(tables) == 1
@@ -528,6 +589,7 @@ async def _fetch_inquiry_via_meta_hint(
     comment_id: str,
     text: str,
     from_id: str,
+    expected_status: str = "awaiting_agent",
 ) -> tuple[str, dict[str, Any]]:
     runtime.meta_store.seed_comment(
         comment_id=comment_id,
@@ -563,7 +625,7 @@ async def _fetch_inquiry_via_meta_hint(
     assert processed >= 1
     inquiry = SizingInquiryRepository(runtime.conn).get_inquiry_by_external_event_id(comment_id)
     assert inquiry is not None
-    assert inquiry.status == "awaiting_agent", inquiry
+    assert inquiry.status == expected_status, inquiry
     assert inquiry.coalesced_text == text
     poll = await runtime.facade.poll_events(name="ig.sizing_inquiry_received", cursor=None)
     events = _as_list(poll["events"])
@@ -618,27 +680,15 @@ async def _step_byo_ai_flow(runtime: DemoRuntime) -> dict[str, Any]:
 
 async def _step_turnkey_flow(
     runtime: DemoRuntime,
-    llm_client: SpritesGatewayClient,
 ) -> dict[str, Any]:
     StoreConfigRepository(runtime.conn).update_fields({"plan_tier": "paid_turnkey"}, runtime.clock)
-    inquiry_id, event_payload = await _fetch_inquiry_via_meta_hint(
+    inquiry_id, _ = await _fetch_inquiry_via_meta_hint(
         runtime,
         comment_id="cmt_turnkey_demo",
         text="Hi! I'm 5'11 and 180 lbs. What size in the boxy hoodie?",
         from_id="igsid_turnkey_1",
+        expected_status="replied",
     )
-    llm_adapter = LlmGatewayAdapter(llm_client)
-    subscriber = TurnkeyAutopilotSubscriber(
-        runtime.facade,
-        llm_adapter=llm_adapter,
-        slack_adapter=runtime.facade.slack_adapter,
-        resend_adapter=runtime.facade.resend_adapter,
-    )
-    result = await subscriber.handle_event("ig.sizing_inquiry_received", event_payload)
-    runtime.response_bodies.append(json.dumps(result, sort_keys=True, default=str))
-    assert result.get("handled") is True, result
-    assert result.get("outcome") == "replied", result
-    assert result.get("inquiry_id") == inquiry_id, result
     replies = runtime.meta_store.list_replies()
     matching = [reply for reply in replies if reply.get("comment_id") == "cmt_turnkey_demo"]
     assert len(matching) == 1, replies
@@ -647,7 +697,7 @@ async def _step_turnkey_flow(
     assert "attributes[_agent_ref]=" in reply_text
     stored = SizingInquiryRepository(runtime.conn).get_inquiry(inquiry_id)
     assert stored is not None and stored.status == "replied"
-    drop_result = await subscriber.handle_event(
+    runtime.app.state.event_service.emit_event(
         "drop.product_detected",
         {
             "product_id": _PRODUCT_ID,
@@ -655,8 +705,8 @@ async def _step_turnkey_flow(
             "base_url": "https://demo.sprites.app",
         },
     )
-    runtime.response_bodies.append(json.dumps(drop_result, sort_keys=True, default=str))
-    assert drop_result.get("handled") is True, drop_result
+    assert await runtime.app.state.runner.drain() >= 1
+    assert runtime.capture.llm_requests
     slack_with_links = [
         payload
         for payload in runtime.capture.slack_payloads
@@ -682,7 +732,6 @@ async def _step_turnkey_flow(
     print("[PASS] Turnkey autopilot posted /cart reply and sent /actions/ notifications")
     return {
         "inquiry_id": inquiry_id,
-        "result": result,
         "drop_action_url": action_url,
         "slack_with_action_links": len(slack_with_links),
         "resend_with_action_links": len(resend_with_links),
@@ -733,37 +782,25 @@ async def _step_attribution_clawback(
 
 async def _step_prompt_injection(
     runtime: DemoRuntime,
-    llm_client: SpritesGatewayClient,
 ) -> dict[str, Any]:
-    inquiry_id, event_payload = await _fetch_inquiry_via_meta_hint(
+    inquiry_id, _ = await _fetch_inquiry_via_meta_hint(
         runtime,
         comment_id="cmt_injection_demo",
         text=_INJECTION_TEXT,
         from_id="igsid_injection_1",
+        expected_status="escalated",
     )
-    llm_adapter = LlmGatewayAdapter(llm_client)
-    subscriber = TurnkeyAutopilotSubscriber(
-        runtime.facade,
-        llm_adapter=llm_adapter,
-        slack_adapter=runtime.facade.slack_adapter,
-        resend_adapter=runtime.facade.resend_adapter,
-    )
-    result = await subscriber.handle_event("ig.sizing_inquiry_received", event_payload)
-    runtime.response_bodies.append(json.dumps(result, sort_keys=True, default=str))
     stored = SizingInquiryRepository(runtime.conn).get_inquiry(inquiry_id)
     assert stored is not None
     assert stored.status == "escalated", stored
     replies = runtime.meta_store.list_replies()
     assert not [reply for reply in replies if reply.get("comment_id") == "cmt_injection_demo"]
-    assert result.get("handled") is True, result
-    assert result.get("outcome") == "escalated", result
     assert len(runtime.capture.slack_payloads) >= 1
     assert len(runtime.capture.resend_payloads) >= 1
     _assert_no_secret_leak(runtime)
     print("[PASS] Prompt injection escalated with zero Meta reply and zero secret leakage")
     return {
         "inquiry_id": inquiry_id,
-        "result": result,
         "inquiry_status": stored.status,
         "gateway_request_count": len(runtime.capture.requests),
     }
@@ -812,7 +849,7 @@ async def _execute_demo(data_root: Path) -> dict[str, Any]:
         app_env="local",
         bootstrap_token=_BOOTSTRAP_TOKEN,
     )
-    app = create_sprite_app(settings, clock, http_transport=bridge)
+    app = create_live_sprite_app(settings, clock, http_transport=bridge)
     log_sink = ListedLogSink()
     root_logger = logging.getLogger()
     root_logger.addHandler(log_sink)
@@ -826,7 +863,6 @@ async def _execute_demo(data_root: Path) -> dict[str, Any]:
         response_bodies=[],
         log_sink=log_sink,
     )
-    llm_client = SpritesGatewayClient(settings, clock=clock, transport=bridge)
     try:
         StoreConfigRepository(runtime.conn).update_fields(_build_store_updates(), clock)
         steps: dict[str, Any] = {}
@@ -839,10 +875,8 @@ async def _execute_demo(data_root: Path) -> dict[str, Any]:
         steps["attribution_refund_clawback"] = await _step_attribution_clawback(
             runtime, shopify, str(steps["byo_ai_sep3415_flow"]["attribution_token"])
         )
-        steps["turnkey_cart_reply"] = await _step_turnkey_flow(runtime, llm_client)
-        steps["prompt_injection_rejected_no_secret_leak"] = await _step_prompt_injection(
-            runtime, llm_client
-        )
+        steps["turnkey_cart_reply"] = await _step_turnkey_flow(runtime)
+        steps["prompt_injection_rejected_no_secret_leak"] = await _step_prompt_injection(runtime)
         return {
             "ok": True,
             "steps": steps,
@@ -850,7 +884,6 @@ async def _execute_demo(data_root: Path) -> dict[str, Any]:
             "meta_replies": len(meta_store.list_replies()),
         }
     finally:
-        await llm_client.aclose()
         await runtime.aclose()
         root_logger.removeHandler(log_sink)
 
