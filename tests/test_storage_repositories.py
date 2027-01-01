@@ -22,6 +22,8 @@ from tovara_core.storage import (
     InquiryNotFoundError,
     InquiryStateConflictError,
     OutboxJobRecord,
+    ReturnReasonRecord,
+    ReturnReasonRepository,
     ShopifyFulfillmentRecord,
     ShopifyOrderItemRecord,
     ShopifyOrderRecord,
@@ -128,8 +130,12 @@ def test_initialize_schema_pragmas_tables_seed_and_idempotent(tmp_path: Path) ->
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
         ).fetchall()
         table_names = {str(row["name"]) for row in rows}
-        assert len(TABLE_NAMES) == 16
+        assert len(TABLE_NAMES) == 17
         assert table_names == set(TABLE_NAMES)
+        order_columns = {
+            str(row["name"]) for row in conn.execute("PRAGMA table_info(shopify_orders)")
+        }
+        assert "customer_external_id" in order_columns
         seeded = StoreConfigRepository(conn).get()
         assert seeded.id == 1
         assert seeded.plan_tier == "free_byo_ai"
@@ -142,6 +148,79 @@ def test_initialize_schema_pragmas_tables_seed_and_idempotent(tmp_path: Path) ->
         assert StoreConfigRepository(conn).get().updated_at_utc == "2026-01-01T00:00:00.000Z"
         count = conn.execute("SELECT COUNT(*) FROM store_config").fetchone()[0]
         assert count == 1
+    finally:
+        conn.close()
+
+
+def test_shopify_customer_external_id_migration_is_idempotent(tmp_path: Path) -> None:
+    conn = open_sqlite(tmp_path / "legacy_orders.sqlite")
+    clock = ManualClock()
+    conn.execute(
+        """
+        CREATE TABLE shopify_orders (
+            order_id TEXT PRIMARY KEY, order_name TEXT, customer_hash TEXT,
+            financial_status TEXT, fulfillment_status TEXT, cart_agent_ref TEXT,
+            total_cents INTEGER NOT NULL DEFAULT 0, created_at_utc TEXT NOT NULL,
+            cancelled_at_utc TEXT, synced_at_utc TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO shopify_orders (
+            order_id, order_name, customer_hash, financial_status, fulfillment_status,
+            cart_agent_ref, total_cents, created_at_utc, cancelled_at_utc, synced_at_utc
+        ) VALUES ('ord-legacy', '#1000', 'hash-1', 'paid', 'fulfilled', NULL, 5000,
+            '2026-01-01T00:00:00.000Z', NULL, '2026-01-01T00:00:00.000Z')
+        """
+    )
+    conn.commit()
+    try:
+        initialize_schema(conn, clock)
+        initialize_schema(conn, clock)
+        columns = [str(row[1]) for row in conn.execute("PRAGMA table_info(shopify_orders)")]
+        assert columns.count("customer_external_id") == 1
+        preserved = ShopifyRepository(conn).get_order("ord-legacy")
+        assert preserved is not None
+        assert preserved.order_name == "#1000"
+        assert preserved.customer_external_id is None
+        tables = {
+            str(row[0])
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        }
+        assert "return_reasons" in tables
+    finally:
+        conn.close()
+
+
+def test_return_reason_repository_upserts_and_filters(tmp_path: Path) -> None:
+    conn, _clock = _setup(tmp_path)
+    record = ReturnReasonRecord(
+        return_reason_id="loop_returns:r1:item1",
+        source_provider="loop_returns",
+        external_return_id="r1",
+        order_id="order-1",
+        order_name="#1001",
+        product_id="product-1",
+        variant_id="variant-1",
+        line_item_id="line-1",
+        sku="HOODIE-M",
+        raw_reason="Size too small",
+        fit_category="too_small",
+        outcome="exchange",
+        quantity=1,
+        created_at_utc="2026-01-01T00:00:00.000Z",
+        synced_at_utc="2026-01-01T00:00:00.000Z",
+    )
+    try:
+        repo = ReturnReasonRepository(conn)
+        repo.upsert_return_reason(record)
+        updated = record.model_copy(update={"synced_at_utc": "2026-01-02T00:00:00.000Z"})
+        repo.upsert_return_reason(updated)
+        assert repo.list_return_reasons(product_id="product-1") == [updated]
+        assert repo.list_return_reasons(order_id="missing") == []
     finally:
         conn.close()
 

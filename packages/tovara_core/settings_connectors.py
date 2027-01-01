@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
-from typing import Any, cast
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:
+    from tovara_core.settings import TovaraSettings
 
 
 def normalize_connector_config(value: Any) -> Any:
@@ -55,3 +59,25 @@ def parse_connector_bindings_json(raw_value: str) -> dict[str, Any]:
     if not isinstance(decoded, dict):
         raise RuntimeError("CONNECTOR_BINDINGS must be a JSON object")
     return cast(dict[str, Any], decoded)
+
+
+def has_connector_binding(
+    settings: TovaraSettings,
+    service: str,
+    override_ids: Mapping[str, str] | None = None,
+) -> bool:
+    """Return whether a logical service has a non-empty configured connector ID."""
+    if override_ids is not None:
+        if override_ids.get(service, "").strip():
+            return True
+        if service == "stripe" and settings.stripe_provider != "stripe":
+            return bool(override_ids.get(settings.stripe_provider, "").strip())
+        return False
+    binding = settings.connector_bindings.get(service)
+    if binding is not None and binding.connection_id.strip():
+        return True
+    if settings.connector_ids.get(service, "").strip():
+        return True
+    return service == "stripe" and bool(
+        settings.connector_ids.get(settings.stripe_provider, "").strip()
+    )

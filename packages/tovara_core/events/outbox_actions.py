@@ -38,6 +38,7 @@ from tovara_core.gateway import (
     StripeGatewayAdapter,
 )
 from tovara_core.settings import TovaraSettings
+from tovara_core.settings_connectors import has_connector_binding
 
 
 def _optional_str(payload: Mapping[str, Any], key: str) -> str | None:
@@ -225,5 +226,7 @@ async def run_weekly_xray(
         await facade.run_margin_xray(refresh_sync=False, emit_alert=True)
         return
     alerts = await asyncio.to_thread(evaluate_weekly_xray, conn, settings, clock)
+    if has_connector_binding(settings, "klaviyo"):
+        event_service.notify_outbox()
     for alert_payload in alerts:
         await asyncio.to_thread(event_service.emit_event, "xray.alert_triggered", alert_payload)

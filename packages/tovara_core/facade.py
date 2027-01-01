@@ -17,19 +17,21 @@ from tovara_core.facade_dispatch import (
     pause_outbound,
 )
 from tovara_core.facade_reply import escalate_inquiry_with_alerts, send_sizing_reply
+from tovara_core.facade_returns import sync_configured_returns
 from tovara_core.facade_shopify import apply_shopify_sync, fetch_shopify_nodes
-from tovara_core.facade_xray import build_xray_alert_payload, serialize_checks
+from tovara_core.facade_xray import run_facade_margin_xray
 from tovara_core.gateway import (
     MetaGatewayAdapter,
     ResendGatewayAdapter,
+    ReturnsGatewayAdapter,
     ShopifyGatewayAdapter,
     SlackGatewayAdapter,
     SpritesGatewayClient,
     StripeGatewayAdapter,
 )
+from tovara_core.gateway.gorgias_adapter import GorgiasGatewayAdapter
 from tovara_core.settings import TovaraSettings
 from tovara_core.storage import StoreConfigRepository
-from tovara_core.xray import run_all_xray_checks
 
 
 class McpCoreFacade:
@@ -64,6 +66,8 @@ class McpCoreFacade:
         self._slack = SlackGatewayAdapter(self._gateway)
         self._resend = ResendGatewayAdapter(self._gateway)
         self._stripe = StripeGatewayAdapter(self._gateway)
+        self._gorgias = GorgiasGatewayAdapter(self._gateway)
+        self._returns = ReturnsGatewayAdapter(self._gateway)
         self._owns_event_service = event_service is None
         self._event_service = (
             event_service
@@ -117,7 +121,7 @@ class McpCoreFacade:
         product_nodes, order_nodes = await fetch_shopify_nodes(
             self._shopify, lookback_days=lookback_days
         )
-        return await asyncio.to_thread(
+        result = await asyncio.to_thread(
             apply_shopify_sync,
             self._conn,
             self._settings,
@@ -126,23 +130,24 @@ class McpCoreFacade:
             product_nodes,
             order_nodes,
         )
+        result["return_reasons_synced"] = await sync_configured_returns(
+            self._conn, self._settings, self._clock, self._returns, lookback_days=lookback_days
+        )
+        return result
 
     async def run_margin_xray(
         self, refresh_sync: bool = False, emit_alert: bool = False
     ) -> dict[str, Any]:
-        if refresh_sync:
-            await self.sync_shopify_store()
-        envelopes = await asyncio.to_thread(
-            run_all_xray_checks, self._conn, self._settings, self._clock, "manual"
+        return await run_facade_margin_xray(
+            self._conn,
+            self._settings,
+            self._clock,
+            self._event_service,
+            refresh_sync=refresh_sync,
+            emit_alert=emit_alert,
+            sync_shopify=self.sync_shopify_store,
+            emit_event=self.emit_event,
         )
-        checks = serialize_checks(envelopes)
-        alert_emitted = False
-        if emit_alert:
-            payload = build_xray_alert_payload(envelopes, self._settings)
-            if payload is not None:
-                await self.emit_event("xray.alert_triggered", payload)
-                alert_emitted = True
-        return {"checks": checks, "alert_emitted": alert_emitted}
 
     async def extract_product_size_table(
         self,
@@ -198,6 +203,7 @@ class McpCoreFacade:
             variant_id=variant_id,
             cited_measurements_cm=cited_measurements_cm,
             reply_text=reply_text,
+            gorgias_adapter=self._gorgias,
         )
 
     async def escalate_ig_inquiry(
@@ -211,6 +217,7 @@ class McpCoreFacade:
             inquiry_id=inquiry_id,
             reason=reason,
             summary=summary,
+            gorgias_adapter=self._gorgias,
         )
 
     async def set_outbound_pause(self, paused: bool, reason: str) -> dict[str, Any]:

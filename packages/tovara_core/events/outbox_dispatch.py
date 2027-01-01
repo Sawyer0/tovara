@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 from tovara_core.clock import Clock
+from tovara_core.events.klaviyo_sync import run_klaviyo_sync
 from tovara_core.events.outbox_actions import (
     run_deadman_check,
     run_debounce_flush,
@@ -27,6 +28,7 @@ from tovara_core.gateway import (
     SlackGatewayAdapter,
     StripeGatewayAdapter,
 )
+from tovara_core.gateway.klaviyo_adapter import KlaviyoGatewayAdapter
 from tovara_core.settings import TovaraSettings
 from tovara_core.storage import OutboxJobRecord
 
@@ -45,6 +47,7 @@ async def dispatch_outbox_job(
     stripe_adapter: StripeGatewayAdapter,
     slack_adapter: SlackGatewayAdapter,
     resend_adapter: ResendGatewayAdapter,
+    klaviyo_adapter: KlaviyoGatewayAdapter,
     turnkey_consumer: TurnkeyEventConsumer | None,
 ) -> None:
     """Dispatch every durable job kind and reject unknown kinds loudly."""
@@ -93,5 +96,13 @@ async def dispatch_outbox_job(
         )
     elif job.kind == "turnkey_dispatch":
         await run_turnkey_dispatch(payload=payload, consumer=turnkey_consumer)
+    elif job.kind == "klaviyo_sync":
+        await run_klaviyo_sync(
+            conn=conn,
+            settings=settings,
+            clock=clock,
+            payload=payload,
+            adapter=klaviyo_adapter,
+        )
     else:
         raise ValueError(f"unsupported outbox job kind: {job.kind!r}")

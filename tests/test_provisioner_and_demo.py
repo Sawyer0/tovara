@@ -122,6 +122,15 @@ def test_provisioner_dry_run_plans_without_invoking_runner() -> None:
     assert "bootstrap_token=" not in result.bootstrap_url
 
 
+def test_provisioner_accepts_optional_phase_six_connectors() -> None:
+    runner = RecordingRunner()
+    optional = {**_CONNECTORS, "gorgias": "conn_gorgias", "redo": "conn_redo"}
+
+    result = run_provisioner(_request(connector_ids=optional, dry_run=True), runner=runner)
+
+    assert result.connector_bindings == optional
+
+
 def test_provisioner_generates_bootstrap_token_when_omitted() -> None:
     runner = RecordingRunner()
 

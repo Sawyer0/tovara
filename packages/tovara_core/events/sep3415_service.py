@@ -215,6 +215,11 @@ class Sep3415EventService:
             self._on_event_emitted()
         return record
 
+    def notify_outbox(self) -> None:
+        """Wake the outbox consumer after a caller enqueues a durable job."""
+        if self._on_event_emitted is not None:
+            self._on_event_emitted()
+
 
 def _verification_challenge(response: httpx.Response) -> str:
     try:

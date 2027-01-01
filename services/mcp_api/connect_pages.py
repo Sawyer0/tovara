@@ -9,7 +9,21 @@ from typing import Any, Literal, cast
 from tovara_core.settings import validate_public_https_url
 from tovara_core.storage import SkuSizeTableRecord, StoreConfigRecord
 
-PROVIDER_ORDER: tuple[str, ...] = ("shopify", "meta", "slack", "stripe", "resend", "llm")
+PROVIDER_ORDER: tuple[str, ...] = (
+    "shopify",
+    "meta",
+    "slack",
+    "stripe",
+    "resend",
+    "llm",
+    "gorgias",
+    "klaviyo",
+    "loop_returns",
+    "redo",
+)
+OPTIONAL_CONNECTOR_PROVIDERS: frozenset[str] = frozenset(
+    {"gorgias", "klaviyo", "loop_returns", "redo"}
+)
 
 
 def _escape(value: object) -> str:
@@ -47,10 +61,15 @@ def render_dashboard_page(
 ) -> str:
     providers = [p for p in PROVIDER_ORDER if p in connectors]
     providers.extend(p for p in connectors if p not in PROVIDER_ORDER)
-    rows = "".join(
-        f"<li>{_escape(p)}: {_escape('configured' if connectors[p] else 'missing')}</li>"
-        for p in providers
-    )
+
+    def _label(provider: str) -> str:
+        if connectors[provider]:
+            return "configured"
+        return (
+            "optional (not configured)" if provider in OPTIONAL_CONNECTOR_PROVIDERS else "missing"
+        )
+
+    rows = "".join(f"<li>{_escape(p)}: {_escape(_label(p))}</li>" for p in providers)
     reason = (
         f"<p>Pause reason: {_escape(pause_reason)}</p>"
         if pause_reason is not None and pause_reason.strip()

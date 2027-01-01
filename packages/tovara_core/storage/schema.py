@@ -1,4 +1,4 @@
-"""Canonical 16-table SQLite DDL and schema initialization."""
+"""Canonical 17-table SQLite DDL and schema initialization."""
 
 from __future__ import annotations
 
@@ -8,26 +8,13 @@ import sqlite3
 from tovara_core.clock import Clock
 from tovara_core.settings import TovaraSettings
 from tovara_core.storage.connection import immediate_transaction
-from tovara_core.storage.schema_migration import migrate_store_config_schema
-
-TABLE_NAMES: tuple[str, ...] = (
-    "store_config",
-    "shopify_products",
-    "shopify_variants",
-    "shopify_orders",
-    "shopify_order_items",
-    "shopify_fulfillments",
-    "shopify_refunds",
-    "sku_size_tables",
-    "ig_inquiries",
-    "attributions",
-    "xray_runs",
-    "mcp_event_subscriptions",
-    "mcp_events_log",
-    "outbox_jobs",
-    "action_tokens",
-    "audit_log",
+from tovara_core.storage.schema_migration import (
+    migrate_shopify_orders_schema,
+    migrate_store_config_schema,
 )
+from tovara_core.storage.schema_tables import RETURN_REASONS_SCHEMA, TABLE_NAMES
+
+__all__ = ["TABLE_NAMES", "initialize_schema"]
 
 _SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -72,9 +59,9 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
     CREATE TABLE IF NOT EXISTS shopify_orders (
         order_id TEXT PRIMARY KEY, order_name TEXT, customer_hash TEXT,
-        financial_status TEXT, fulfillment_status TEXT, cart_agent_ref TEXT,
-        total_cents INTEGER NOT NULL DEFAULT 0, created_at_utc TEXT NOT NULL,
-        cancelled_at_utc TEXT, synced_at_utc TEXT NOT NULL
+        customer_external_id TEXT, financial_status TEXT, fulfillment_status TEXT,
+        cart_agent_ref TEXT, total_cents INTEGER NOT NULL DEFAULT 0,
+        created_at_utc TEXT NOT NULL, cancelled_at_utc TEXT, synced_at_utc TEXT NOT NULL
     )
     """,
     """
@@ -221,12 +208,14 @@ def initialize_schema(
     *,
     settings: TovaraSettings | None = None,
 ) -> None:
-    """Create all 16 application tables and seed the singleton store_config row."""
+    """Create all 17 application tables and seed the singleton store_config row."""
     resolved = settings if settings is not None else TovaraSettings()
     with immediate_transaction(conn):
         for statement in _SCHEMA_STATEMENTS:
             conn.execute(statement)
         migrate_store_config_schema(conn)
+        migrate_shopify_orders_schema(conn)
+        conn.execute(RETURN_REASONS_SCHEMA)
         conn.execute(
             """
             INSERT OR IGNORE INTO store_config (

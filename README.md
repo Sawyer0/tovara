@@ -96,6 +96,12 @@ hint ingress, `/connect`, `/actions/{token}`, `/status`, and outbox runner.
 `services.mock_meta.main.create_mock_meta_app()` provides the Graph API v22.0
 sandbox used behind a real Custom HTTP Connector URL.
 
+Optional Phase 6 connector bindings support Gorgias escalation tickets and
+human-takeover checks, Klaviyo outbox events, and read-only structured return
+reason sync from Loop Returns or Redo. Add `gorgias`, `klaviyo`,
+`loop_returns`, or `redo` Connector IDs to `CONNECTOR_IDS` when those services
+are configured; none are required for the core Sprite provision.
+
 ## Connect and Action Links
 
 - `GET /connect` renders the bootstrap login form when unauthenticated (query

@@ -8,6 +8,7 @@ from typing import Any
 from tovara_core.clock import Clock
 from tovara_core.settings import TovaraSettings
 from tovara_core.storage import (
+    ReturnReasonRepository,
     ShopifyOrderItemRecord,
     ShopifyOrderRecord,
     ShopifyRefundRecord,
@@ -194,6 +195,18 @@ def evaluate_bracketing_and_fake_vips(
         refunds_by_order,
         config.two_way_ship_cost_cents,
     )
+    return_reasons = ReturnReasonRepository(conn).list_return_reasons()
+    reasons_by_order_product: dict[tuple[str, str], set[str]] = {}
+    for reason in return_reasons:
+        if reason.order_id is not None and reason.product_id is not None:
+            reasons_by_order_product.setdefault((reason.order_id, reason.product_id), set()).add(
+                reason.fit_category
+            )
+    for entry in bracketing:
+        key = (str(entry["order_id"]), str(entry["product_id"]))
+        fit_reasons = reasons_by_order_product.get(key)
+        if fit_reasons:
+            entry["fit_reasons"] = sorted(fit_reasons)
     vip_entries, vip_refunds = _fake_vip_entries(eligible_orders, refunds_by_order)
     evidence = bracketing + vip_entries
     evidence.sort(key=lambda entry: str(entry["evidence_id"]))

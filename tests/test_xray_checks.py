@@ -12,6 +12,8 @@ from tovara_core.clock import format_utc
 from tovara_core.settings import TovaraSettings
 from tovara_core.storage import (
     EventsOutboxRepository,
+    ReturnReasonRecord,
+    ReturnReasonRepository,
     ShopifyFulfillmentRecord,
     ShopifyOrderItemRecord,
     ShopifyOrderRecord,
@@ -399,6 +401,25 @@ def test_bad_fit_qualifying_sku_reports_capped_refund_loss(tmp_path: Path) -> No
             )
         )
         repo.upsert_order_item(_build_item("li_good", "ord_good", "prod_good", "L", 80, 4500))
+        ReturnReasonRepository(conn).upsert_return_reason(
+            ReturnReasonRecord(
+                return_reason_id="loop_returns:r_bad:li_bad",
+                source_provider="loop_returns",
+                external_return_id="r_bad",
+                order_id="ord_bad",
+                order_name="#ord_bad",
+                product_id="prod_bad",
+                variant_id=None,
+                line_item_id="li_bad",
+                sku="prod_bad-M",
+                raw_reason="Size too small",
+                fit_category="too_small",
+                outcome="exchange",
+                quantity=6,
+                created_at_utc=_iso_days_ago(clock, 1),
+                synced_at_utc=clock.now_iso(),
+            )
+        )
 
         envelope = evaluate_bad_fit_skus(conn, settings, clock)
 
@@ -413,6 +434,10 @@ def test_bad_fit_qualifying_sku_reports_capped_refund_loss(tmp_path: Path) -> No
         by_product = {str(entry["product_id"]): entry for entry in envelope.evidence}
         assert by_product["prod_bad"]["qualifies"] is True
         assert by_product["prod_bad"]["refund_amount_cents"] == 45000
+        assert by_product["prod_bad"]["fit_reason_breakdown"] == {"too_small": 6}
+        assert by_product["prod_bad"]["dominant_fit_reason"] == "too_small"
+        assert by_product["prod_bad"]["structured_returns_count"] == 6
+        assert envelope.data_basis_flags == ["structured_return_reasons"]
         assert by_product["prod_bad"]["below_floor"] is False
         assert by_product["prod_good"]["qualifies"] is False
         assert by_product["prod_good"]["below_floor"] is False
@@ -424,6 +449,25 @@ def test_bracketing_and_fake_vips_are_deterministic(tmp_path: Path) -> None:
     conn, clock, settings = _open_store(tmp_path)
     try:
         _seed_bracket_and_vip(conn, clock)
+        ReturnReasonRepository(conn).upsert_return_reason(
+            ReturnReasonRecord(
+                return_reason_id="redo:r_bracket:li_bracket_m",
+                source_provider="redo",
+                external_return_id="r_bracket",
+                order_id="ord_bracket",
+                order_name="#ord_bracket",
+                product_id="prod_hoodie",
+                variant_id=None,
+                line_item_id="li_bracket_m",
+                sku="HOODIE-M",
+                raw_reason="Runs too large",
+                fit_category="too_large",
+                outcome="exchange",
+                quantity=1,
+                created_at_utc=_iso_days_ago(clock, 1),
+                synced_at_utc=clock.now_iso(),
+            )
+        )
 
         first = evaluate_bracketing_and_fake_vips(conn, settings, clock)
         second = evaluate_bracketing_and_fake_vips(conn, settings, clock)
@@ -447,6 +491,7 @@ def test_bracketing_and_fake_vips_are_deterministic(tmp_path: Path) -> None:
         assert bracket["sizes"] == ["M", "XL"]
         assert bracket["refund_cents"] == 4500
         assert bracket["two_way_ship_cost_cents"] == 1200
+        assert bracket["fit_reasons"] == ["too_large"]
         vip = by_kind["fake_vip"]
         assert vip["customer_hash"] == "cust_vip"
         assert vip["orders_count"] == 2

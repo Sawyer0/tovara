@@ -33,6 +33,7 @@ from tovara_core.gateway import (
     SpriteTaskHoldClient,
     StripeGatewayAdapter,
 )
+from tovara_core.gateway.klaviyo_adapter import KlaviyoGatewayAdapter
 from tovara_core.redaction import redact_text
 from tovara_core.settings import TovaraSettings
 from tovara_core.storage import OutboxJobRecord
@@ -46,6 +47,7 @@ _CLAIMED_JOB_KINDS = {
     "stripe_fetch_verify": True,
     "weekly_xray": True,
     "turnkey_dispatch": True,
+    "klaviyo_sync": True,
 }
 
 
@@ -67,6 +69,7 @@ class OutboxRunner:
         stripe_adapter: StripeGatewayAdapter | None = None,
         slack_adapter: SlackGatewayAdapter | None = None,
         resend_adapter: ResendGatewayAdapter | None = None,
+        klaviyo_adapter: KlaviyoGatewayAdapter | None = None,
         facade: Any | None = None,
         resolver: Callable[..., list[Any]] | None = None,
         turnkey_consumer: TurnkeyEventConsumer | None = None,
@@ -105,6 +108,11 @@ class OutboxRunner:
             resend_adapter
             if resend_adapter is not None
             else ResendGatewayAdapter(self._gateway_client)
+        )
+        self._klaviyo_adapter = (
+            klaviyo_adapter
+            if klaviyo_adapter is not None
+            else KlaviyoGatewayAdapter(self._gateway_client)
         )
         self._owns_event_service = event_service is None
         self._event_service = (
@@ -215,5 +223,6 @@ class OutboxRunner:
             stripe_adapter=self._stripe_adapter,
             slack_adapter=self._slack_adapter,
             resend_adapter=self._resend_adapter,
+            klaviyo_adapter=self._klaviyo_adapter,
             turnkey_consumer=self._turnkey_consumer,
         )
