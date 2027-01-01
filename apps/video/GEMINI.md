@@ -15,7 +15,7 @@ description: Tovara Remotion launch demo studio rules (Daylight Studio Kinetic p
 - Beat color blocks: Coral `#FFF1F2`, Claude Sand `#F5F4EF`, Mint `#ECFDF5`, Sky `#EFF6FF`, Iris `#F5F3FF`, Pure White `#FFFFFF`.
 - Local font only: `Plus Jakarta Sans` variable WOFF2 (`public/brand/fonts/plus-jakarta-sans-latin.woff2`) via `@remotion/fonts`.
 - Authentic 2026 DOM/SVG app UIs (Instagram iOS, Claude Connectors Aug 2026, Shopify Polaris 2.0 Sept 2026, Slack Block Kit, Gorgias Helpdesk 2.0 May 2026, Klaviyo, Loop Returns).
-- Scoped `@remotion/three` (`4.0.552`) accents only: Beat 1 burst (`0..42f`) and Beat 7 resolve (`0..90f` of Beat 7). Driven purely by `useCurrentFrame()` (never `useFrame()`), rendered with `--gl=angle`.
+- Scoped `@remotion/three` (`4.0.552`) accents only: Beat 1 burst (`0..42f`) and Beat 7 resolve (`0..90f` of Beat 7). Driven purely by `useCurrentFrame()` (never `useFrame()`), rendered with `--gl=swangle`.
 
 ## Copy & Product Accuracy
 - Plain founder language on screen. Zero developer jargon (`SEP-3415`, `HUMAN_AGENT_TAKEOVER`, `session_epoch`, `0 API keys on Sprite`, `/actions/tok_9a`, raw MCP tool names).

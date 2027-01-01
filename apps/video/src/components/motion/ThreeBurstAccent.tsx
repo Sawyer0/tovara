@@ -39,38 +39,38 @@ export const ThreeBurstAccent: React.FC<ThreeBurstAccentProps> = ({
     extrapolateRight: "clamp",
     easing: easings.outQuint,
   });
-  const ringRotX = 0.52 + frame * 0.025;
-  const ringRotY = -0.35 + frame * 0.04;
-  const ringScale = (0.35 + expand * 0.95) * (0.9 + out * 0.1);
-  const aspectFactor = width > height ? 1.15 : 0.78;
+  const ringRotX = 0.28 + frame * 0.02;
+  const ringRotY = -0.22 + frame * 0.032;
+  const ringScale = (0.48 + expand * 0.88) * (0.9 + out * 0.1);
+  const aspectFactor = width > height ? 1.18 : 0.84;
 
   return (
     <AbsoluteFill style={{ pointerEvents: "none", opacity: out }}>
       <ThreeCanvas
         width={width}
         height={height}
-        camera={{ position: [0, 0, 7.6], fov: 40 }}
+        camera={{ position: [0, 0, 9.6], fov: 38 }}
         gl={{ alpha: true, antialias: true }}
       >
-        <ambientLight intensity={0.82} />
-        <directionalLight position={[6, 7, 6]} intensity={1.15} color="#FFF7F5" />
+        <ambientLight intensity={0.92} />
+        <directionalLight position={[6, 7, 6]} intensity={0.95} color="#FFFFFF" />
         <directionalLight position={[-6, -4, 4]} intensity={0.45} color="#FECDD3" />
 
         <group scale={aspectFactor}>
-          <mesh rotation={[ringRotX, ringRotY, 0.25]} scale={ringScale}>
-            <torusGeometry args={[2.15, 0.22, 28, 72]} />
-            <meshStandardMaterial color="#FB7185" roughness={0.34} metalness={0.08} />
+          <mesh rotation={[ringRotX, ringRotY, 0.15]} scale={ringScale}>
+            <torusGeometry args={[3.35, 0.16, 28, 84]} />
+            <meshStandardMaterial color="#FDA4AF" roughness={0.38} metalness={0.05} />
           </mesh>
 
-          <mesh rotation={[-ringRotX * 0.75, ringRotY * 1.15, 0.9]} scale={ringScale * 1.24}>
-            <torusGeometry args={[2.45, 0.075, 20, 72]} />
-            <meshStandardMaterial color="#E11D48" roughness={0.28} metalness={0.14} />
+          <mesh rotation={[-ringRotX * 0.7, ringRotY * 1.1, 0.6]} scale={ringScale * 1.18}>
+            <torusGeometry args={[3.65, 0.06, 20, 84]} />
+            <meshStandardMaterial color="#FB7185" roughness={0.32} metalness={0.08} />
           </mesh>
 
           {ORB_SPECS.map((orb, i) => {
-            const dist = orb.radius * (0.3 + expand * 0.76);
+            const dist = (orb.radius + 1.15) * (0.45 + expand * 0.65);
             const theta = orb.angle + frame * 0.018 * (i % 2 === 0 ? 1 : -1);
-            const s = orb.scale * expand;
+            const s = orb.scale * 0.9 * expand;
             return (
               <mesh
                 key={orb.angle}

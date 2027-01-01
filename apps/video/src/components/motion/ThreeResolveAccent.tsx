@@ -10,11 +10,11 @@ export type ThreeResolveAccentProps = {
 };
 
 const PRISM_SPECS = [
-  { angle: 0.2, startR: 4.8, endR: 2.35, color: "#10B981", scale: 0.34 },
-  { angle: 1.5, startR: 5.1, endR: 2.55, color: "#059669", scale: 0.28 },
-  { angle: 2.7, startR: 4.7, endR: 2.45, color: "#D1FAE5", scale: 0.36 },
-  { angle: 3.9, startR: 5.0, endR: 2.38, color: "#047857", scale: 0.26 },
-  { angle: 5.1, startR: 4.9, endR: 2.52, color: "#A7F3D0", scale: 0.32 },
+  { angle: 0.2, startR: 5.6, endR: 3.45, color: "#10B981", scale: 0.34 },
+  { angle: 1.5, startR: 5.8, endR: 3.65, color: "#059669", scale: 0.28 },
+  { angle: 2.7, startR: 5.5, endR: 3.55, color: "#D1FAE5", scale: 0.36 },
+  { angle: 3.9, startR: 5.7, endR: 3.48, color: "#047857", scale: 0.26 },
+  { angle: 5.1, startR: 5.6, endR: 3.62, color: "#A7F3D0", scale: 0.32 },
 ] as const;
 
 export const ThreeResolveAccent: React.FC<ThreeResolveAccentProps> = ({
@@ -39,24 +39,24 @@ export const ThreeResolveAccent: React.FC<ThreeResolveAccentProps> = ({
     extrapolateRight: "clamp",
     easing: easings.outQuint,
   });
-  const aspectFactor = width > height ? 1.12 : 0.78;
-  const ringScale = interpolate(converge, [0, 1], [1.75, 0.96]);
+  const aspectFactor = width > height ? 1.15 : 0.84;
+  const ringScale = interpolate(converge, [0, 1], [1.52, 0.98]);
 
   return (
     <AbsoluteFill style={{ pointerEvents: "none", opacity: fadeOut * 0.85 }}>
       <ThreeCanvas
         width={width}
         height={height}
-        camera={{ position: [0, 0, 8.2], fov: 38 }}
+        camera={{ position: [0, 0, 9.8], fov: 38 }}
         gl={{ alpha: true, antialias: true }}
       >
-        <ambientLight intensity={0.9} />
-        <directionalLight position={[5, 8, 6]} intensity={1.1} color="#FFFFFF" />
+        <ambientLight intensity={0.92} />
+        <directionalLight position={[5, 8, 6]} intensity={1.05} color="#FFFFFF" />
         <directionalLight position={[-6, -3, 5]} intensity={0.5} color="#A7F3D0" />
 
         <group scale={aspectFactor}>
-          <mesh rotation={[0.4 + frame * 0.015, -0.3 + frame * 0.025, 0.1]} scale={ringScale}>
-            <torusGeometry args={[2.5, 0.09, 24, 96]} />
+          <mesh rotation={[0.3 + frame * 0.015, -0.25 + frame * 0.025, 0.1]} scale={ringScale}>
+            <torusGeometry args={[3.55, 0.085, 24, 96]} />
             <meshStandardMaterial
               color="#10B981"
               roughness={0.28}
@@ -66,8 +66,8 @@ export const ThreeResolveAccent: React.FC<ThreeResolveAccentProps> = ({
             />
           </mesh>
 
-          <mesh rotation={[-0.65 + frame * 0.02, 0.4 - frame * 0.018, 0.4]} scale={ringScale * 1.18}>
-            <torusGeometry args={[2.75, 0.045, 20, 96]} />
+          <mesh rotation={[-0.5 + frame * 0.02, 0.35 - frame * 0.018, 0.4]} scale={ringScale * 1.15}>
+            <torusGeometry args={[3.85, 0.045, 20, 96]} />
             <meshStandardMaterial
               color="#E4E0D6"
               roughness={0.35}

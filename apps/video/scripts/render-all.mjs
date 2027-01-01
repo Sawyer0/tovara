@@ -28,7 +28,7 @@ const common = [
   "--color-space=bt709",
   "--audio-codec=aac",
   "--audio-bitrate=192k",
-  "--gl=angle",
+  "--gl=swangle",
   "--concurrency=2",
   "--log=warn",
 ];

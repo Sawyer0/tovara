@@ -19,18 +19,25 @@ export const VerifiedBadge: React.FC<{ readonly size?: number }> = ({ size = 16 
   </svg>
 );
 
-export const CheckCircleIcon: React.FC<StrokeIconProps> = ({ size = 18, color = "#059669" }) => (
-  <svg width={size} height={size} viewBox="0 0 20 20" fill="none">
-    <circle cx="10" cy="10" r="8.5" fill={color} />
-    <path
-      d="M6.3 10.2l2.3 2.3 5-5.1"
-      stroke="#FFFFFF"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </svg>
-);
+export const CheckCircleIcon: React.FC<StrokeIconProps & { readonly checkColor?: string }> = ({
+  size = 18,
+  color = "#059669",
+  checkColor,
+}) => {
+  const inner = checkColor ?? (color.toUpperCase() === "#FFFFFF" ? "#059669" : "#FFFFFF");
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none">
+      <circle cx="10" cy="10" r="8.5" fill={color} />
+      <path
+        d="M6.3 10.2l2.3 2.3 5-5.1"
+        stroke={inner}
+        strokeWidth="2.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+};
 
 export const HeartIcon: React.FC<StrokeIconProps> = ({
   size = 20,
@@ -146,7 +153,6 @@ export const HoodieVectorGraphic: React.FC<{
     <rect x="126" y="246" width="148" height="16" rx="3" fill="#EAE5DB" stroke="#111318" strokeWidth="2.6" />
     <line x1="69" y1="176" x2="112" y2="190" stroke="#111318" strokeWidth="2.6" />
     <line x1="331" y1="176" x2="288" y2="190" stroke="#111318" strokeWidth="2.6" />
-    <circle cx="235" cy="126" r="10" fill="#059669" opacity="0.16" />
     <text x="200" y="150" textAnchor="middle" fill="#555B66" fontSize="11" fontWeight="700" letterSpacing="2">
       NORTHLINE
     </text>
