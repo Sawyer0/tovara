@@ -99,8 +99,8 @@ export const Beat1DropRush: React.FC<Beat1DropRushProps> = ({ aspect, durationIn
         headline={STORY.captions.beat1Headline}
         subline={STORY.captions.beat1Subline}
         exitStartFrame={30}
-        exitDurationFrames={12}
-        bgOverlay={<ThreeBurstAccent width={width} height={height} durationInFrames={42} />}
+        exitDurationFrames={18}
+        bgOverlay={<ThreeBurstAccent width={width} height={height} durationInFrames={48} />}
       />
     </Stage>
   );

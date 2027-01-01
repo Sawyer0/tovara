@@ -33,7 +33,7 @@ export const IgCommentsSheet: React.FC<IgCommentsSheetProps> = ({
   });
   const replyLift = interpolate(replyProgress, [0, 1], [28, 0]);
   const sheetHeight =
-    mode === "reply" ? (aspect === "16x9" ? 404 : 488) : aspect === "16x9" ? 318 : 430;
+    mode === "reply" ? (aspect === "16x9" ? 404 : 432) : aspect === "16x9" ? 318 : 430;
 
   return (
     <div

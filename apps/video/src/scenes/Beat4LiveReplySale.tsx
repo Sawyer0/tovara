@@ -46,14 +46,14 @@ export const Beat4LiveReplySale: React.FC<Beat4LiveReplySaleProps> = ({
 
   const waypoints: readonly CursorWaypoint[] = isWide
     ? [
-        { frame: 74 + tIn, x: 1120, y: 690 },
-        { frame: clickFrame, x: 1325, y: 846 },
-        { frame: durationInFrames - 8, x: 1340, y: 856 },
+        { frame: 74 + tIn, x: 1180, y: 740 },
+        { frame: clickFrame, x: 1434, y: 866 },
+        { frame: durationInFrames - 8, x: 1448, y: 874 },
       ]
     : [
-        { frame: 74 + tIn, x: 420, y: 1090 },
-        { frame: clickFrame, x: 470, y: 1270 },
-        { frame: durationInFrames - 8, x: 486, y: 1280 },
+        { frame: 74 + tIn, x: 460, y: 1090 },
+        { frame: clickFrame, x: 364, y: 1244 },
+        { frame: durationInFrames - 8, x: 378, y: 1252 },
       ];
 
   return (

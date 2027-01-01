@@ -118,7 +118,6 @@ export const Beat2ConnectAi: React.FC<Beat2ConnectAiProps> = ({
         headline={STORY.captions.beat2Headline}
         subline={STORY.captions.beat2Subline}
         exitStartFrame={exitAt}
-        exitDurationFrames={12}
       />
     </Stage>
   );

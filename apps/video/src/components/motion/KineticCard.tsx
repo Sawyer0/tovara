@@ -25,7 +25,7 @@ export const KineticCard: React.FC<KineticCardProps> = ({
   headline,
   subline,
   exitStartFrame,
-  exitDurationFrames = 12,
+  exitDurationFrames = 18,
   zIndex = 20,
   bgOverlay,
   children,
@@ -40,7 +40,7 @@ export const KineticCard: React.FC<KineticCardProps> = ({
     {
       extrapolateLeft: "clamp",
       extrapolateRight: "clamp",
-      easing: easings.outQuint,
+      easing: easings.inOutCubic,
     },
   );
 
@@ -61,9 +61,11 @@ export const KineticCard: React.FC<KineticCardProps> = ({
 
   const headSize = aspect === "16x9" ? 96 : 74;
   const subSize = aspect === "16x9" ? 36 : 30;
-  const barWidth = interpolate(headEnter, [0, 1], [0, aspect === "16x9" ? 112 : 84]);
-  const slideY = interpolate(exitProgress, [0, 1], [0, -102]);
-  const cardOpacity = interpolate(exitProgress, [0.55, 1], [1, 0], {
+  const headOpacity = 0.78 + headEnter * 0.22;
+  const subOpacity = 0.65 + subEnter * 0.35;
+  const barWidth = interpolate(headEnter, [0, 1], [aspect === "16x9" ? 56 : 42, aspect === "16x9" ? 112 : 84]);
+  const slideY = interpolate(exitProgress, [0, 1], [0, -58]);
+  const cardOpacity = interpolate(exitProgress, [0.1, 0.92], [1, 0], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
@@ -97,7 +99,7 @@ export const KineticCard: React.FC<KineticCardProps> = ({
             height: 8,
             borderRadius: 999,
             backgroundColor: accent,
-            opacity: headEnter,
+            opacity: headOpacity,
           }}
         />
         <h1
@@ -109,8 +111,8 @@ export const KineticCard: React.FC<KineticCardProps> = ({
             lineHeight: 1.02,
             letterSpacing: "-0.04em",
             color: ink,
-            transform: `translate3d(0, ${((1 - headEnter) * 28).toFixed(1)}px, 0) scale(${(0.95 + headEnter * 0.05).toFixed(4)})`,
-            opacity: headEnter,
+            transform: `translate3d(0, ${((1 - headEnter) * 14).toFixed(1)}px, 0) scale(${(0.97 + headEnter * 0.03).toFixed(4)})`,
+            opacity: headOpacity,
           }}
         >
           {headline}
@@ -125,8 +127,8 @@ export const KineticCard: React.FC<KineticCardProps> = ({
               lineHeight: 1.24,
               letterSpacing: "-0.02em",
               color: accent,
-              transform: `translate3d(0, ${((1 - subEnter) * 20).toFixed(1)}px, 0)`,
-              opacity: subEnter,
+              transform: `translate3d(0, ${((1 - subEnter) * 14).toFixed(1)}px, 0)`,
+              opacity: subOpacity,
             }}
           >
             {subline}

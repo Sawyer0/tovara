@@ -55,25 +55,25 @@ export const ThreeResolveAccent: React.FC<ThreeResolveAccentProps> = ({
         <directionalLight position={[-6, -3, 5]} intensity={0.5} color="#A7F3D0" />
 
         <group scale={aspectFactor}>
-          <mesh rotation={[0.3 + frame * 0.015, -0.25 + frame * 0.025, 0.1]} scale={ringScale}>
-            <torusGeometry args={[3.55, 0.085, 24, 96]} />
+          <mesh rotation={[0.1 + frame * 0.006, -0.08 + frame * 0.008, 0.08]} scale={ringScale}>
+            <torusGeometry args={[4.1, 0.075, 24, 96]} />
             <meshStandardMaterial
               color="#10B981"
               roughness={0.28}
               metalness={0.18}
               transparent
-              opacity={0.72}
+              opacity={0.62}
             />
           </mesh>
 
-          <mesh rotation={[-0.5 + frame * 0.02, 0.35 - frame * 0.018, 0.4]} scale={ringScale * 1.15}>
-            <torusGeometry args={[3.85, 0.045, 20, 96]} />
+          <mesh rotation={[-0.14 + frame * 0.005, 0.12 - frame * 0.006, 0.35]} scale={ringScale * 1.12}>
+            <torusGeometry args={[4.35, 0.04, 20, 96]} />
             <meshStandardMaterial
-              color="#E4E0D6"
+              color="#D1CCC0"
               roughness={0.35}
               metalness={0.12}
               transparent
-              opacity={0.9}
+              opacity={0.85}
             />
           </mesh>
 

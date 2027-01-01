@@ -20,7 +20,7 @@ export const GorgiasSidebarPanel: React.FC<{ readonly stacked: boolean }> = ({ s
   >
     <div
       style={{
-        flex: 1,
+        flex: stacked ? 1 : "initial",
         borderRadius: 14,
         backgroundColor: "#FFFFFF",
         border: `1px solid ${DAYLIGHT_THEME.line}`,

@@ -26,12 +26,12 @@ export const Beat7EndCard: React.FC<Beat7EndCardProps> = ({
   const isWide = aspect === "16x9";
   const settleFrame = 90 + tIn;
 
-  const chipPull = interpolate(frame, [tIn, 64 + tIn], [0, 1], {
+  const chipPull = interpolate(frame, [tIn, 48 + tIn], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: easings.outQuint,
   });
-  const chipOpacity = interpolate(frame, [0, 14 + tIn, 48 + tIn, 68 + tIn], [0, 1, 1, 0], {
+  const chipOpacity = interpolate(frame, [0, 12 + tIn, 34 + tIn, 50 + tIn], [0, 1, 0.9, 0], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
@@ -62,7 +62,7 @@ export const Beat7EndCard: React.FC<Beat7EndCardProps> = ({
         {chipOpacity > 0.01
           ? STORY.tools.map((tool, i) => {
               const angle = (i / STORY.tools.length) * Math.PI * 2 - Math.PI / 2;
-              const dist = 1 - chipPull * 0.92;
+              const dist = 1 - chipPull * 0.42;
               const x = Math.cos(angle) * radiusX * dist;
               const y = Math.sin(angle) * radiusY * dist;
               return (

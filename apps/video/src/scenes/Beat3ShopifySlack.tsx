@@ -47,14 +47,14 @@ export const Beat3ShopifySlack: React.FC<Beat3ShopifySlackProps> = ({
 
   const waypoints: readonly CursorWaypoint[] = isWide
     ? [
-        { frame: 112 + tIn, x: 1160, y: 690 },
-        { frame: clickFrame, x: 1365, y: 856 },
-        { frame: durationInFrames - 8, x: 1380, y: 866 },
+        { frame: 112 + tIn, x: 1160, y: 740 },
+        { frame: clickFrame, x: 1388, y: 924 },
+        { frame: durationInFrames - 8, x: 1404, y: 932 },
       ]
     : [
-        { frame: 112 + tIn, x: 520, y: 1080 },
-        { frame: clickFrame, x: 266, y: 1336 },
-        { frame: durationInFrames - 8, x: 282, y: 1344 },
+        { frame: 112 + tIn, x: 520, y: 1180 },
+        { frame: clickFrame, x: 232, y: 1418 },
+        { frame: durationInFrames - 8, x: 248, y: 1424 },
       ];
 
   return (

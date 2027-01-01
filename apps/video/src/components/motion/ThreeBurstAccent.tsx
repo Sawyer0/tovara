@@ -1,6 +1,6 @@
 import type React from "react";
 import { ThreeCanvas } from "@remotion/three";
-import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, interpolate, useCurrentFrame } from "remotion";
 import { easings } from "../../theme";
 
 export type ThreeBurstAccentProps = {
@@ -23,25 +23,24 @@ export const ThreeBurstAccent: React.FC<ThreeBurstAccentProps> = ({
   durationInFrames = 42,
 }) => {
   const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
 
   if (frame > durationInFrames) {
     return null;
   }
 
-  const expand = spring({
-    frame,
-    fps,
-    config: { damping: 20, stiffness: 170, mass: 0.9 },
+  const expand = interpolate(frame, [0, 30], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+    easing: easings.inOutCubic,
   });
   const out = interpolate(frame, [28, durationInFrames], [1, 0], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
-    easing: easings.outQuint,
+    easing: easings.inOutCubic,
   });
-  const ringRotX = 0.28 + frame * 0.02;
-  const ringRotY = -0.22 + frame * 0.032;
-  const ringScale = (0.48 + expand * 0.88) * (0.9 + out * 0.1);
+  const ringRotX = 0.28 + frame * 0.014;
+  const ringRotY = -0.22 + frame * 0.022;
+  const ringScale = (0.96 + expand * 0.18) * (0.92 + out * 0.08);
   const aspectFactor = width > height ? 1.18 : 0.84;
 
   return (
@@ -58,19 +57,19 @@ export const ThreeBurstAccent: React.FC<ThreeBurstAccentProps> = ({
 
         <group scale={aspectFactor}>
           <mesh rotation={[ringRotX, ringRotY, 0.15]} scale={ringScale}>
-            <torusGeometry args={[3.35, 0.16, 28, 84]} />
-            <meshStandardMaterial color="#FDA4AF" roughness={0.38} metalness={0.05} />
+            <torusGeometry args={[3.35, 0.13, 28, 84]} />
+            <meshStandardMaterial color="#FDA4AF" roughness={0.38} metalness={0.05} transparent opacity={0.78} />
           </mesh>
 
           <mesh rotation={[-ringRotX * 0.7, ringRotY * 1.1, 0.6]} scale={ringScale * 1.18}>
             <torusGeometry args={[3.65, 0.06, 20, 84]} />
-            <meshStandardMaterial color="#FB7185" roughness={0.32} metalness={0.08} />
+            <meshStandardMaterial color="#FB7185" roughness={0.32} metalness={0.08} transparent opacity={0.72} />
           </mesh>
 
           {ORB_SPECS.map((orb, i) => {
-            const dist = (orb.radius + 1.15) * (0.45 + expand * 0.65);
-            const theta = orb.angle + frame * 0.018 * (i % 2 === 0 ? 1 : -1);
-            const s = orb.scale * 0.9 * expand;
+            const dist = (orb.radius + 1.15) * (0.88 + expand * 0.14);
+            const theta = orb.angle + frame * 0.012 * (i % 2 === 0 ? 1 : -1);
+            const s = orb.scale * (0.82 + expand * 0.14);
             return (
               <mesh
                 key={orb.angle}

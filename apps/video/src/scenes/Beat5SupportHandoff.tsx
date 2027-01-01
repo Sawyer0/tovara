@@ -89,7 +89,6 @@ export const Beat5SupportHandoff: React.FC<Beat5SupportHandoffProps> = ({
         headline={STORY.captions.beat5Headline}
         subline={STORY.captions.beat5Subline}
         exitStartFrame={exitAt}
-        exitDurationFrames={12}
       />
     </Stage>
   );
